@@ -105,7 +105,7 @@ SERVICE_DESC["beo-source-airplay.service"]="AirPlay Source (Port 8782)"
 SERVICE_DESC["beo-airplay-out.service"]="AirPlay Output (Port 8780)"
 SERVICE_DESC["beo-source-inputs.service"]="Audio Inputs (Port 8783)"
 SERVICE_DESC["beo-cast.service"]="Screen Mirroring (Port 8784)"
-SERVICE_DESC["beo-source-todo.service"]="Huskeliste Source (Port 8793)"
+SERVICE_DESC["beo-source-todo.service"]="To-do Source (Port 8793)"
 SERVICE_DESC["beo-ui.service"]="Chromium UI Kiosk"
 
 # Optional sources: menu_key|service|emoji|label
@@ -123,5 +123,5 @@ OPTIONAL_SOURCES=(
     "AIRPLAY|beo-source-airplay.service|📶|AirPlay source"
     # Not a menu key: the config section, whose inputs the menu names freely.
     "audio_inputs|beo-source-inputs.service|🎚️|Audio inputs"
-    "HUSKELISTE|beo-source-todo.service|📝|Huskeliste (to-do list) source"
+    "TO-DO|beo-source-todo.service|📝|To-do list source"
 )
