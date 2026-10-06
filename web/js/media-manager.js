@@ -56,11 +56,18 @@ const DEFAULT_PLAYING_PRESET = {
         const titleEl = container.querySelector('.media-view-title');
         const artistEl = container.querySelector('.media-view-artist');
         const albumEl = container.querySelector('.media-view-album');
-        if (titleEl && titleEl.textContent !== (data.title || '—')) {
+        // `track` is what is playing within `title` — a song on a radio
+        // station. With one, it leads and the station moves to the line
+        // below; without, the view is exactly as it was.
+        const nextTitle = data.track || data.title || '—';
+        // Compared against what the line will actually say, not against
+        // data.title: on a radio station the song is the title, so a new
+        // song must reset the clock too.
+        if (titleEl && titleEl.textContent !== nextTitle) {
             window.ElapsedTime?.reset();
         }
-        crossfadeText(titleEl, data.title || '—');
-        crossfadeText(artistEl, data.artist || '—');
+        crossfadeText(titleEl, nextTitle);
+        crossfadeText(artistEl, (data.track ? data.title : data.artist) || '—');
         crossfadeText(albumEl, data.album || '—');
         const img = container.querySelector('.playing-artwork');
         if (img && window.ArtworkManager) {
