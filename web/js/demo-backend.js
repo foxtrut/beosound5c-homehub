@@ -65,6 +65,7 @@
             { id: 'radio', title: 'RADIO', preset: 'radio', dynamic: true },
             { id: 'airplay', title: 'AIRPLAY', preset: 'airplay', dynamic: true },
             { id: 'home', title: 'HOME', type: 'webpage', url: 'softarc/home.html' },
+            { id: 'dashboard', title: 'DASHBOARD', preset: 'dashboard', dynamic: true },
             { id: 'scenes', title: 'SCENES' },
             { id: 'security', title: 'SECURITY', type: 'webpage',
               url: 'softarc/security.html' },
@@ -162,6 +163,7 @@
         '8781': 'jellyfin',
         '8779': 'radio',
         '8782': 'airplay',
+        '8795': 'dashboard',
     };
 
     // Endpoint → demo file, per source. Shapes match what each service
@@ -181,6 +183,7 @@
         // until someone picks the BeoSound on a phone, and it cannot be
         // reached from the emulator any other way.
         airplay:     { '/status': 'airplay_status.json' },
+        dashboard:   { '/api/dashboard': 'dashboard.json' },
     };
 
     // Cast receivers. Two of them, so picking one and seeing the other stay
