@@ -123,5 +123,5 @@ OPTIONAL_SOURCES=(
     "AIRPLAY|beo-source-airplay.service|📶|AirPlay source"
     # Not a menu key: the config section, whose inputs the menu names freely.
     "audio_inputs|beo-source-inputs.service|🎚️|Audio inputs"
-    "DR NYHEDER|beo-source-dr-news.service|📰|DR News source"
+    "DR NEWS|beo-source-dr-news.service|📰|DR News source"
 )
