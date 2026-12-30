@@ -121,8 +121,9 @@ electricity price hour by hour for today and tomorrow.
 
 One setting in the config UI. `auto` follows the browser or the phone; `da` and `en` force
 it. It covers the arc menu labels and the views this fork added or translated — Weather,
-Calendar, Dashboard, Radio, To-do and Contacts, including the two phone pages. Upstream's
-own views have no translation table and stay in English.
+Calendar, Dashboard, Radio, To-do and Contacts, including the two phone pages. The menu
+labels include the entries upstream has added since: HOME, CAST and INPUT. Upstream's own
+views have no translation table and stay in English.
 
 #### Bluetooth speaker output
 
@@ -150,6 +151,11 @@ disconnects so the speaker can sleep and other devices can borrow it.
 
 Everything here is a change to mkirsten's own code, not to something this fork added.
 
+A fix that upstream makes itself is dropped from here rather than carried: the arc menu
+losing a renamed or retranslated title for PLAYING, SCENES, SYSTEM and SHOWING was fixed
+upstream in v0.12.0, in the same file and the same line, and in a better way — it keeps the
+menu item's other fields instead of rebuilding it — so this fork now uses upstream's.
+
 **Jellyfin**
 
 - **The access token travelled in the stream URL**, where every player, proxy and log on the
@@ -166,18 +172,20 @@ Everything here is a change to mkirsten's own code, not to something this fork a
 
 **The PLAYING view**
 
-- **A progress bar with elapsed and total time**, under the album line. Position and duration
-  already travelled in the media payload and went unused. Nothing ticks once a second: the
-  model anchors on the last reported position and extrapolates from a monotonic clock — the
-  device boots with the previous shutdown's date and jumps when NTP lands, so wall-clock time
-  would not do — and the sweep itself is a CSS transition.
-- **The length now comes from mpv, not from the source.** Every source that hands mpv a URL
-  (Jellyfin, Plex, TIDAL, Apple Music, USB, news) pushed its own metadata with duration and
-  position defaulting to zero, so nothing ever told the UI how long the track was and the bar
-  stayed hidden.
+- **A progress bar under the elapsed time.** Upstream's v0.12 clock says how far into the
+  track you are in digits; the bar adds a position you can read at a glance from across the
+  room. It reads the same `/player/position` the clock does, with its own poll rather than a
+  patch to upstream's module. Nothing ticks once a second: the fill is parked where the
+  player says we are and handed a `width <remaining>ms linear` transition, so the sweep runs
+  in CSS and the next poll only corrects it — which also survives the device booting with
+  the previous shutdown's date and jumping when NTP lands. The row reserves its height
+  wherever the clock's row does, so a stream with no duration does not shuffle the panel,
+  and there is no bar in the immersive view, which is for looking at the cover.
 - **No bar for live radio.** mpv reports a duration for a live HLS stream too — it is the
   sliding window, 129 s on DR P4, with the position tracking the live edge: a bar, moving,
-  meaning nothing. The honest test is seekability, so that is what is reported now.
+  meaning nothing. Seekability is the honest test, and the player now reports it alongside
+  the position. Absent and false are different answers there: a player that cannot say keeps
+  its bar, and only an explicit false hides it.
 - **The pause glyph and the dimmed artwork stayed off** for everything played locally
   (Jellyfin, Plex, TIDAL, Apple Music, USB, news, Spotify via librespot). A source registering
   "paused" with the router never becomes a media update, so the UI believed playback was
@@ -186,10 +194,6 @@ Everything here is a change to mkirsten's own code, not to something this fork a
   Immersive entry was built for a start that came from somewhere else — the Sonos app, a
   BeoRemote, Home Assistant — but every start was treated that way, so choosing a track in
   the JELLYFIN menu dropped straight out of the menu you were standing in.
-- **The immersive view keeps no progress bar.** That view is for looking at the cover; the
-  bar belongs in the PLAYING info box. While a canvas or music video plays, the overlay is
-  mirrored as flat text, and the bar's two timestamps used to collapse into each other there
-  as "1:105:22".
 - **The router's cached playback state could lie.** It said "paused" while mpv was 231 s into
   a track and playing, and the canvas panel gates the music video on exactly that state — so
   the video stayed off, including after a UI restart, which replays that cache. The state is
@@ -221,8 +225,6 @@ Everything here is a change to mkirsten's own code, not to something this fork a
 - **Leaving a view and coming back lands on the level you left**, not back at the root.
 - **The two arc list implementations disagree about what GO means**, which is now written
   down in [docs/arc-lists.md](docs/arc-lists.md) rather than rediscovered each time.
-- **Static menu entries** (PLAYING, SCENES, SYSTEM, SHOWING) never picked up a retranslated
-  title when the language changed.
 
 **Sources and audio**
 
