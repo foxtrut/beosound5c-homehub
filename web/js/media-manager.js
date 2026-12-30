@@ -58,6 +58,7 @@ const DEFAULT_PLAYING_PRESET = {
         const albumEl = container.querySelector('.media-view-album');
         if (titleEl && titleEl.textContent !== (data.title || '—')) {
             window.ElapsedTime?.reset();
+            window.PlayingProgress?.reset();
         }
         crossfadeText(titleEl, data.title || '—');
         crossfadeText(artistEl, data.artist || '—');
@@ -91,6 +92,7 @@ const DEFAULT_PLAYING_PRESET = {
     },
     onMount(container) {
         window.ElapsedTime?.start();
+        window.PlayingProgress?.start();
         const flipper = container.querySelector('.playing-flipper');
         if (flipper) {
             flipper._clickHandler = () => {
@@ -106,6 +108,7 @@ const DEFAULT_PLAYING_PRESET = {
     },
     onRemove(container) {
         window.ElapsedTime?.stop();
+        window.PlayingProgress?.stop();
         const flipper = container.querySelector('.playing-flipper');
         if (flipper?._clickHandler) {
             flipper.removeEventListener('click', flipper._clickHandler);
