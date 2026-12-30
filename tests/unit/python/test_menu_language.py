@@ -20,8 +20,9 @@ DEFAULT_MENU = {
 }
 
 
-def _make_router(menu=None, language="auto", player_type=""):
+def _make_router(menu=None, language="auto", player_type="", volume=None):
     menu = DEFAULT_MENU if menu is None else menu
+    volume = volume or {}
 
     def fake_cfg(*keys, default=None):
         if keys == ("menu",):
@@ -30,6 +31,8 @@ def _make_router(menu=None, language="auto", player_type=""):
             return language
         if keys == ("player", "type"):
             return player_type
+        if keys[:1] == ("volume",) and len(keys) == 2:
+            return volume.get(keys[1], default)
         return default
 
     import router as router_mod
@@ -109,3 +112,22 @@ def test_dashboard_is_overblik_in_danish_and_dashboard_otherwise():
     assert _titles(_make_router(menu={"DASHBOARD": "dashboard"}, language="da"))["dashboard"] == "OVERBLIK"
     assert _titles(_make_router(menu={"DASHBOARD": "dashboard"}, language="en"))["dashboard"] == "DASHBOARD"
     assert _titles(_make_router(menu={"DASHBOARD": "dashboard"}, language="auto"))["dashboard"] == "DASHBOARD"
+
+
+def test_upstream_additions_are_translated():
+    """HOME, CAST and INPUT arrived with v0.12-v0.15 and had no Danish name.
+    HOME and CAST are webpage entries, so their id comes from the menu key;
+    INPUT is inserted by the router itself and never appears in config."""
+    home = {"HOME": {"url": "softarc/home.html"}}
+    assert _titles(_make_router(menu=home, language="da"))["home"] == "HJEM"
+    assert _titles(_make_router(menu=home, language="en"))["home"] == "HOME"
+
+    cast = {"CAST": {"url": "softarc/cast.html"}}
+    assert _titles(_make_router(menu=cast, language="da"))["cast"] == "SKÆRM"
+    assert _titles(_make_router(menu=cast, language="en"))["cast"] == "CAST"
+
+    beolab5 = {"type": "powerlink", "speaker_type": "beolab5"}
+    da = _make_router(menu={"SYSTEM": "system"}, language="da", volume=beolab5)
+    assert _titles(da)["speaker_input"] == "INDGANG"
+    en = _make_router(menu={"SYSTEM": "system"}, language="en", volume=beolab5)
+    assert _titles(en)["speaker_input"] == "INPUT"

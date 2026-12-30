@@ -84,6 +84,10 @@ MENU_LABELS = {
         "contacts": "KONTAKTER",
         "dashboard": "OVERBLIK",
         "dr_news": "DR NYHEDER",
+        # Added upstream in v0.12–v0.15. "home" and "cast" are the ids
+        # derived from the menu keys HOME and CAST; "speaker_input" is
+        # the INPUT entry the router inserts for BeoLab 5 on PowerLink.
+        "home": "HJEM", "cast": "SKÆRM", "speaker_input": "INDGANG",
     },
 }
 
