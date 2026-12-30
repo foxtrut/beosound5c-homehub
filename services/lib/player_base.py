@@ -677,12 +677,18 @@ class PlayerBase:
             return web.json_response({"supported": False},
                                      headers=self._cors_headers())
         position_ms, duration_ms = reading
-        return web.json_response({
+        payload = {
             "supported": True,
             "position_ms": position_ms,
             "duration_ms": duration_ms,
             "state": self._current_playback_state,
-        }, headers=self._cors_headers())
+        }
+        # Only when the player can say: absent means "no opinion", and a
+        # caller that draws a bar must treat that as seekable, not as not.
+        seekable = await self.get_seekable()
+        if seekable is not None:
+            payload["seekable"] = seekable
+        return web.json_response(payload, headers=self._cors_headers())
 
     async def get_position(self) -> tuple[int, int] | None:
         """Live ``(position_ms, duration_ms)``, or None if unavailable.
@@ -691,6 +697,21 @@ class PlayerBase:
         base class cannot: the cached media data carries whatever position
         the last metadata event happened to hold, which is near zero and
         never moves.
+        """
+        return None
+
+    async def get_seekable(self) -> bool | None:
+        """Whether the position counts towards a real end, or None if unknown.
+
+        A duration is no proof that it does. mpv reports one for a live
+        stream too — on DR's HLS radio it is the sliding window, 129 s, with
+        the position tracking the live edge — so anything drawing a bar from
+        duration alone draws one that moves and means nothing. Seekability is
+        the honest test: a file answers True, a live stream False.
+
+        Overridden by players that can ask their backend. None where the
+        question cannot be put, which the caller must read as "go ahead"
+        rather than as False.
         """
         return None
 
