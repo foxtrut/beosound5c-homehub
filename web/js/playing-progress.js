@@ -95,6 +95,14 @@
             // Stopped while this was in flight: don't bring the bar back.
             if (!timer) return;
             paint(d);
+            // The player is also the only one that knows this playback is
+            // paused — the source's "paused" registration never reaches the
+            // UI as media (see MediaManager.applyPlaybackState). Only where
+            // it actually answered: an unsupported player says nothing about
+            // a state it does not track.
+            if (d && d.supported && typeof d.state === 'string') {
+                window.uiStore?.media?.applyPlaybackState?.(d.state === 'playing');
+            }
         } catch (e) {
             // A player that is down leaves no bar rather than a frozen one.
             paint(null);
