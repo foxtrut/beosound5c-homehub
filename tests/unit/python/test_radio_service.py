@@ -21,7 +21,23 @@ from sources.radio.service import RadioService
 
 
 def _run(coro):
-    return asyncio.new_event_loop().run_until_complete(coro)
+    """Run one coroutine on a loop of its own, and clean up after it.
+
+    The service starts a polling task the moment it has a loop to start
+    it on. Left behind, that task is reported as "Task was destroyed but
+    it is pending" when the loop is collected -- noise that only appears
+    once the module has enough tests to trigger a collection, which is
+    why it surfaced when the curated-fetch tests were added rather than
+    when the loop was first left open.
+    """
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        for task in asyncio.all_tasks(loop):
+            task.cancel()
+        loop.run_until_complete(asyncio.sleep(0))
+        loop.close()
 
 
 def _station(uuid, name, **extra):
@@ -539,3 +555,68 @@ class TestBuildMeta:
         meta = svc._build_meta(station)
         assert meta["artwork"] == ""
         assert meta["title"] == "No Favicon"
+
+
+# ── 7. Curated lists: asked for by UUID, and failures not cached ──
+
+
+class TestCuratedFetch:
+    """The curated country menus went blank on a weak link.
+
+    Two faults met: the list was fetched by asking for every station in
+    the country and throwing nearly all of it away, and the empty result
+    of a failed fetch was cached for a day like any other answer.
+    """
+
+    def test_only_the_curated_uuids_are_asked_for(self, svc, monkeypatch):
+        """444 042 bytes for the country against 13 237 for the dozen wanted.
+
+        Measured against Denmark, both returning the same 12 stations.
+        """
+        api = AsyncMock(return_value=[_station("a", "A"), _station("b", "B")])
+        monkeypatch.setattr(svc, "_api_get", api)
+
+        _run(svc._fetch_curated("Denmark", ["a", "b"]))
+        endpoint = api.call_args[0][0]
+        assert "byuuid" in endpoint
+        assert "a,b" in endpoint
+        assert "bycountryexact" not in endpoint, \
+            "fetching the whole country is what broke on a weak link"
+        assert "limit=500" not in endpoint
+
+    def test_the_curated_order_is_kept(self, svc, monkeypatch):
+        """byuuid answers in its own order; the listed order is what counts."""
+        monkeypatch.setattr(svc, "_api_get", AsyncMock(
+            return_value=[_station("b", "B"), _station("a", "A")]))
+        got = _run(svc._fetch_curated("Denmark", ["a", "b"]))
+        assert [s["stationuuid"] for s in got] == ["a", "b"]
+
+    def test_stations_not_on_the_list_are_dropped(self, svc, monkeypatch):
+        monkeypatch.setattr(svc, "_api_get", AsyncMock(
+            return_value=[_station("a", "A"), _station("zz", "Uninvited")]))
+        got = _run(svc._fetch_curated("Denmark", ["a"]))
+        assert [s["stationuuid"] for s in got] == ["a"]
+
+    def test_a_good_answer_is_cached(self, svc, monkeypatch):
+        api = AsyncMock(return_value=[_station("a", "A")])
+        monkeypatch.setattr(svc, "_api_get", api)
+
+        _run(svc._fetch_curated("Denmark", ["a"]))
+        _run(svc._fetch_curated("Denmark", ["a"]))
+        assert api.call_count == 1, "the second look should come from the cache"
+
+    def test_an_empty_answer_is_not_cached(self, svc, monkeypatch):
+        """The fault that emptied the menu for a day.
+
+        A failed fetch comes back as an empty list. Stored like a real
+        answer, and the curated cache lasts 24 hours, one bad moment on
+        the network emptied the menu until tomorrow -- or until somebody
+        restarted the service.
+        """
+        api = AsyncMock(side_effect=[[], [_station("a", "A")]])
+        monkeypatch.setattr(svc, "_api_get", api)
+
+        assert _run(svc._fetch_curated("Denmark", ["a"])) == []
+        got = _run(svc._fetch_curated("Denmark", ["a"]))
+        assert [s["stationuuid"] for s in got] == ["a"], \
+            "the next look must try again, not serve the failure"

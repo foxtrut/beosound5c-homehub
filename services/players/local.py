@@ -20,12 +20,16 @@ import asyncio
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
+import urllib.request
+from urllib.parse import urljoin
 
 # Ensure services/ is on the path for sibling imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from lib.background_tasks import BackgroundTaskSet
 from lib.player_base import PlayerBase
 from lib.librespot import LibrespotClient, share_url_to_uri
 from lib.timings import USER_ACTION_HORIZON
@@ -39,6 +43,209 @@ logging.basicConfig(
 logger = logging.getLogger('beo-player-local')
 
 
+# ffmpeg gives up the moment a live stream breaks: every one of these is
+# off by default, so a dropped connection ends playback instead of being
+# retried. reconnect_streamed is the one that decides it for radio -- a
+# live stream is not seekable, and without it ffmpeg refuses to reconnect
+# at all.
+#
+# Buffer size is deliberately left alone. Measured against DR's HLS on the
+# device, mpv already holds ~20 s of a network stream by default, and
+# raising --cache-secs/--demuxer-readahead-secs added no buffer at all
+# while costing about 5 s before the first sound. The radio was not going
+# quiet for want of buffer; it was going quiet because nothing reconnected.
+STREAM_RECONNECT = {
+    'reconnect': '1',
+    'reconnect_streamed': '1',
+    'reconnect_on_network_error': '1',
+    'reconnect_delay_max': '5',
+}
+
+
+# When mpv dies on a live stream, how long to wait before each attempt to
+# put it back on, and how long a stream must have survived before the count
+# starts over. ffmpeg's reconnect options cover a broken request, not a
+# playlist that cannot be reloaded: when the link goes away entirely the
+# HLS demuxer reaches EOF and mpv exits. Measured on the device, that is
+# exactly what happens -- mpv ended after 68 s on a bad wifi link -- and
+# nothing brought it back, so the room stayed quiet long after the network
+# returned. The first retry is quick because the gap is audible; the later
+# ones back off so a station that is genuinely gone is not hammered.
+# A stream that played for this long before breaking counts as having
+# recovered, and the attempt count starts over. It sits below the ~68 s
+# the device was measured managing between drops, so a radio that keeps
+# being cut off keeps being brought back, while a station that dies
+# almost at once is given five tries and then left alone.
+RESTART_DELAYS = (2, 5, 10, 20, 30)
+RESTART_RESET_SECS = 60
+
+# mpv does not always die when a live stream is lost. With the reconnect
+# options set it stays alive and keeps trying, and on the device that is
+# what now happens: the process runs, the demuxer cache empties, and the
+# room is silent for minutes on end while the player still reports
+# "playing". Watching for the process to exit therefore misses the very
+# failure it was written for. A stream that has produced nothing for this
+# long, while nobody has paused it, is treated as dead and restarted.
+STALL_SECS = 20
+STALL_POLL_SECS = 5
+
+# Silence before the first note is not a stall, it is a slow start, and
+# this link is slow: measured on the device, a stream took a median 17.5 s
+# to make its first sound. Counting silence from the moment mpv is spawned
+# killed it at 20 s every time, over and over, so the radio never got to
+# play at all. Until a stream has produced sound once, it gets this much
+# longer to manage it -- after which a stream that has still said nothing
+# is a stream worth restarting.
+STARTUP_SECS = 60
+
+# Climbing back up. A higher bitrate is tested by fetching one segment of
+# it and timing the download -- never by streaming it alongside the one
+# playing, which would compete for the very bandwidth being measured. A
+# segment every PROBE_INTERVAL costs a fraction of a parallel stream, and
+# the download is abandoned once it has taken as long as the audio it
+# carries, so a probe on a link that cannot manage it gives up quickly
+# instead of dragging on against the stream.
+#
+# PROBE_MARGIN is what counts as room to spare: the link must deliver the
+# higher variant at twice real time, because a stream that arrives only
+# just fast enough can never build a buffer back up after a hiccup.
+PROBE_INTERVAL = 30
+PROBE_GOOD_NEEDED = 4        # so: two unbroken minutes before switching up
+PROBE_MARGIN = 2.0
+
+
+# Where the link's last working rung is kept. An untracked file in the
+# repo root, the same trick device_id uses: deploys reset the working tree
+# hard, and a file git does not know about is left alone.
+BS5C_BASE_PATH = os.getenv('BS5C_BASE_PATH', os.path.dirname(os.path.dirname(
+    os.path.dirname(os.path.abspath(__file__)))))
+WORKING_RUNG_FILE = os.path.join(BS5C_BASE_PATH, 'stream-rung')
+
+
+def load_working_rung() -> int:
+    """How far down the bitrate ladder this link last managed.
+
+    A position, not a station's URL: bandwidth belongs to the link, not
+    to the channel, so every station can start where the link last worked
+    instead of each one paying the ladder's cost separately. 0 means the
+    top, which is also what an unreadable or absent file means -- starting
+    too high costs a minute, starting too low costs quality for nothing.
+    """
+    try:
+        with open(WORKING_RUNG_FILE) as f:
+            return max(0, int(f.read().strip()))
+    except Exception:
+        return 0
+
+
+def save_working_rung(rung: int) -> None:
+    """Record the rung, so a restart does not start the search over."""
+    try:
+        with open(WORKING_RUNG_FILE, 'w') as f:
+            f.write('%d\n' % rung)
+    except Exception as e:
+        logger.warning("Could not save the working bitrate rung: %s", e)
+
+
+def probe_variant(url: str) -> float | None:
+    """Seconds of audio delivered per second of download, for one segment.
+
+    Above 1 means the link carries this variant faster than it plays,
+    which is the only way a stream ever builds a buffer. None means the
+    playlist or the segment could not be read at all; 0.0 means the
+    download was abandoned for taking longer than the audio it carries.
+
+    One segment, not a parallel stream: the point is to measure the link
+    without taking it away from what is already playing.
+    """
+    try:
+        with urllib.request.urlopen(url, timeout=10) as r:
+            text = r.read(262144).decode('utf-8', 'replace')
+    except Exception:
+        return None
+    segment, seconds = None, None
+    lines = text.splitlines()
+    for i, line in enumerate(lines[:-1]):
+        if line.startswith('#EXTINF:'):
+            try:
+                seconds = float(line[len('#EXTINF:'):].split(',')[0])
+            except ValueError:
+                continue
+            nxt = lines[i + 1].strip()
+            if nxt and not nxt.startswith('#'):
+                segment = urljoin(url, nxt)      # the newest one wins
+    if not segment or not seconds:
+        return None
+    started = time.monotonic()
+    try:
+        with urllib.request.urlopen(segment, timeout=seconds) as r:
+            while True:
+                if not r.read(16384):
+                    break
+                if time.monotonic() - started > seconds:
+                    return 0.0                   # too slow to be worth it
+    except Exception:
+        return 0.0
+    elapsed = max(time.monotonic() - started, 0.001)
+    return seconds / elapsed
+
+
+def hls_variants(url: str) -> list[str]:
+    """The variant playlists of an HLS master, highest bitrate first.
+
+    Empty for anything that is not a master playlist: a plain stream has
+    no ladder to climb down.
+
+    This is how a stream is made to fit a link that cannot carry it.
+    Measured on the device against DR P3, 120 s per variant: 320k played
+    56% of the time with mpv dying after 80 s, 256k played 12% with the
+    buffer never above 1.3 s, and 96k played 100% of the time holding
+    13-19 s. The link was not broken, it was simply narrower than the
+    stream. mpv's own --hls-bitrate=min is ignored here, so the variant
+    has to be picked and played directly.
+    """
+    try:
+        with urllib.request.urlopen(url, timeout=10) as r:
+            text = r.read(65536).decode('utf-8', 'replace')
+    except Exception as e:
+        logger.warning("Could not read the stream's variants: %s", e)
+        return []
+    if '#EXT-X-STREAM-INF' not in text:
+        return []
+    lines = text.splitlines()
+    found = []
+    for i, line in enumerate(lines[:-1]):
+        if not line.startswith('#EXT-X-STREAM-INF'):
+            continue
+        m = re.search(r'BANDWIDTH=(\d+)', line)
+        uri = lines[i + 1].strip()
+        if m and uri and not uri.startswith('#'):
+            found.append((int(m.group(1)), urljoin(url, uri)))
+    # One rung per bitrate, keeping whichever came first: DR lists every
+    # variant twice, once per origin, and the primary is listed first.
+    seen, ladder = set(), []
+    for bw, variant in found:
+        if bw not in seen:
+            seen.add(bw)
+            ladder.append((bw, variant))
+    ladder.sort(key=lambda pair: -pair[0])
+    return [variant for _, variant in ladder]
+
+
+def stream_options(url: str) -> list[str]:
+    """Reconnect flags for a network stream.
+
+    Local files get none of this: they cannot drop out.
+
+    Each option goes in its own ``-append`` rather than one
+    comma-separated ``--stream-lavf-o``, for the same reason the header
+    fields do: the list form splits on commas.
+    """
+    if not url.startswith(('http://', 'https://')):
+        return []
+    return [f'--stream-lavf-o-append={k}={v}'
+            for k, v in STREAM_RECONNECT.items()]
+
 def _mpv_command(url, headers=None):
     """Build the mpv argv for *url*, carrying any auth headers.
 
@@ -50,6 +257,7 @@ def _mpv_command(url, headers=None):
     """
     cmd = ['mpv', '--ao=pulse', url, '--no-video', '--no-terminal',
            f'--input-ipc-server={IPC_SOCKET}']
+    cmd += stream_options(url)
     for name, value in (headers or {}).items():
         cmd.append(f'--http-header-fields-append={name}: {value}')
     return cmd
@@ -73,6 +281,29 @@ class LocalPlayer(PlayerBase):
         # Which backend is currently active: "mpv", "librespot", or None
         self._active_backend: str | None = None
         self._stop_time: float = 0  # monotonic time of last explicit stop
+        # The argv and environment mpv was last started with, so the
+        # watchdog can put an interrupted live stream back on unchanged.
+        self._mpv_cmd: list[str] | None = None
+        self._mpv_env: dict | None = None
+        # The URL actually in that argv, which after a step down is a
+        # lower-bitrate variant rather than the station's own URL, and the
+        # ladder it came from. Both are forgotten on every new play, so a
+        # station always starts again at full quality -- including the day
+        # the link can carry it.
+        self._playing_url: str | None = None
+        self._variants: list[str] | None = None
+        # How far down the ladder this link last managed, so a station
+        # resumes where it worked instead of laddering down from the top
+        # again -- which cost about two minutes of stop-start every time.
+        self._working_rung: int = load_working_rung()
+        # Set while mpv is being restarted to move up a rung, so the
+        # watcher knows that exit was ours and not a failure.
+        self._upgrading = False
+        # The prober runs for as long as a station plays, so it goes
+        # through the shared task set: an exception in it would otherwise
+        # be swallowed and the radio would quietly stop climbing.
+        self._tasks = BackgroundTaskSet(logger, label='local-player')
+        self._probe_task: asyncio.Task | None = None
         self._reconcile_task: asyncio.Task | None = None
         self._current_url: str | None = None  # URL mpv was started with
 
@@ -127,14 +358,29 @@ class LocalPlayer(PlayerBase):
             try:
                 env = os.environ.copy()
                 env.setdefault('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')
+                # Start where the link last worked, whatever the station.
+                # Starting at the top every time cost about two minutes of
+                # stop-start before the ladder found its way down again,
+                # and the listener heard every bit of it.
+                self._variants = None
+                stream_url = await self._variant_for_rung(url) or url
+                if stream_url != url:
+                    logger.info("Starting %d rung(s) down, where this link "
+                                "last worked: %s", self._working_rung,
+                                stream_url)
+                self._mpv_cmd = _mpv_command(stream_url, headers)
+                self._mpv_env = env
+                self._playing_url = stream_url
                 self._process = subprocess.Popen(
-                    _mpv_command(url, headers),
-                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+                    self._mpv_cmd, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE, env=env)
                 self._active_backend = 'mpv'
                 self._current_playback_state = 'playing'
                 self._current_url = url
                 self._watcher_task = asyncio.create_task(self._watch_process())
-                logger.info("Playing URL via mpv: %s%s", url,
+                self._probe_task = self._tasks.spawn(
+                    self._probe_upward(), name='variant-probe')
+                logger.info("Playing URL via mpv: %s%s", stream_url,
                             f" (+{len(headers)} auth header)" if headers else "")
                 return True
             except Exception as e:
@@ -438,6 +684,14 @@ class LocalPlayer(PlayerBase):
 
     async def _kill_mpv(self):
         """Terminate any running mpv process."""
+        if self._probe_task:
+            self._probe_task.cancel()
+            try:
+                await self._probe_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._probe_task = None
+
         if self._watcher_task:
             self._watcher_task.cancel()
             try:
@@ -456,15 +710,252 @@ class LocalPlayer(PlayerBase):
             self._process = None
         self._current_url = None
 
-    async def _watch_process(self):
-        """Watch for mpv process exit."""
+    def _restartable(self) -> bool:
+        """Whether what just died is worth putting back on.
+
+        A live stream is; a file that reached its end is not, and neither
+        is anything we have no argv for.
+        """
+        return bool(self._mpv_cmd) and bool(self._current_url) and \
+            self._current_url.startswith(('http://', 'https://'))
+
+    def _relaunch_mpv(self) -> bool:
+        """Start mpv again on exactly the argv it had before."""
         try:
-            start = asyncio.get_event_loop().time()
-            while self._process and self._process.poll() is None:
-                await asyncio.sleep(0.25)
-            if self._current_playback_state == 'playing':
+            self._process = subprocess.Popen(
+                self._mpv_cmd, stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE, env=self._mpv_env)
+            return True
+        except Exception as e:
+            logger.error("mpv restart failed: %s", e)
+            self._process = None
+            return False
+
+    async def _mpv_is_silent(self) -> bool:
+        """Whether mpv is alive but producing nothing.
+
+        ``core-idle`` is mpv's own word for it. It is true while paused
+        too, which is why the caller checks the playback state first, and
+        briefly at the start of a stream, which the stall window rides
+        out. No answer at all means the socket is gone, which is not the
+        same as silence and must not trigger a restart.
+        """
+        try:
+            return bool(await self._mpv_ipc_get('core-idle'))
+        except Exception:
+            return False
+
+    async def _end_mpv_process(self):
+        """Stop mpv without cancelling this watcher.
+
+        _kill_mpv() cancels the watcher first, which is right for a stop
+        or a new station but would kill the restart we are about to do.
+        """
+        proc = self._process
+        if not proc:
+            return
+        try:
+            proc.terminate()
+            await asyncio.get_running_loop().run_in_executor(None, proc.wait, 2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        except Exception:
+            pass
+
+    async def _step_down(self) -> str | None:
+        """Drop to the next lower bitrate, if the stream offers one.
+
+        Returns the URL now being played, or None when there is no rung
+        left -- a stream with no variants, or one already at the bottom.
+        """
+        if not self._mpv_cmd or not self._playing_url:
+            return None
+        variants = await self._ladder()
+        try:
+            rung = variants.index(self._playing_url)
+        except ValueError:
+            # Still on the master playlist. Left to itself the demuxer
+            # takes the first and highest variant, which is the top rung,
+            # so that is where we already are -- stepping to it would
+            # change the URL and nothing else. Measured on the device, it
+            # cost a whole minute of silence to learn that twice.
+            rung = 0
+        if rung + 1 >= len(variants):
+            return None
+        lower = variants[rung + 1]
+        self._mpv_cmd = [lower if arg == self._playing_url else arg
+                         for arg in self._mpv_cmd]
+        self._playing_url = lower
+        return lower
+
+    async def _ladder(self) -> list[str]:
+        """This station's variants, fetched once and kept."""
+        if self._variants is None:
+            self._variants = await asyncio.get_running_loop().run_in_executor(
+                None, hls_variants, self._current_url)
+        return self._variants
+
+    async def _variant_for_rung(self, url: str) -> str | None:
+        """The variant to open a station on, given what the link manages.
+
+        None when the link is managing the top rung anyway, or when the
+        station has no ladder -- in both cases the station's own URL is
+        what should be played. A station with fewer rungs than remembered
+        is opened at its lowest: too cautious rather than too hopeful, and
+        the prober climbs back up within a couple of minutes.
+        """
+        if not self._working_rung:
+            return None
+        self._variants = await asyncio.get_running_loop().run_in_executor(
+            None, hls_variants, url)
+        if not self._variants:
+            return None
+        return self._variants[min(self._working_rung, len(self._variants) - 1)]
+
+    async def _remember_rung(self) -> None:
+        """Write down how far down the ladder this link is managing."""
+        if not self._playing_url:
+            return
+        try:
+            rung = (await self._ladder()).index(self._playing_url)
+        except ValueError:
+            rung = 0                    # still on the master: the top rung
+        if rung != self._working_rung:
+            self._working_rung = rung
+            await asyncio.get_running_loop().run_in_executor(
+                None, save_working_rung, rung)
+            logger.info("This link is managing rung %d; remembered", rung)
+
+    async def _step_up(self) -> str | None:
+        """Move to the next higher bitrate, if there is one above us."""
+        if not self._mpv_cmd or not self._playing_url:
+            return None
+        variants = await self._ladder()
+        try:
+            rung = variants.index(self._playing_url)
+        except ValueError:
+            return None                  # on the master: already at the top
+        if rung == 0:
+            return None
+        higher = variants[rung - 1]
+        self._mpv_cmd = [higher if arg == self._playing_url else arg
+                         for arg in self._mpv_cmd]
+        self._playing_url = higher
+        return higher
+
+    async def _higher_variant(self) -> str | None:
+        """The rung above the one playing, without moving to it."""
+        if not self._playing_url:
+            return None
+        variants = await self._ladder()
+        try:
+            rung = variants.index(self._playing_url)
+        except ValueError:
+            return None
+        return variants[rung - 1] if rung > 0 else None
+
+    async def _probe_upward(self):
+        """Look for room to move up a rung, without disturbing the stream.
+
+        Every PROBE_INTERVAL this fetches a single segment of the next
+        higher variant and times it. It never streams that variant
+        alongside the one playing: that would compete for the bandwidth it
+        is trying to measure, and the listener would hear it.
+
+        PROBE_GOOD_NEEDED unbroken good results -- two minutes of a link
+        that delivers the higher variant at twice real time -- earn the
+        step up. One bad result puts the count back to zero, because the
+        point is sustained headroom, not a lucky moment.
+
+        Moving up does cost a few seconds of rebuffering: mpv has to be
+        restarted on the new URL, and there is no gapless way to change
+        variant. Two minutes of proof is the price of not spending those
+        seconds for nothing.
+        """
+        good = 0
+        try:
+            while True:
+                await asyncio.sleep(PROBE_INTERVAL)
+                if self._current_playback_state != 'playing':
+                    good = 0
+                    continue
+                # What is playing now is worth remembering, whether or not
+                # anything better turns out to be available.
+                if not await self._mpv_is_silent():
+                    await self._remember_rung()
+
+                higher = await self._higher_variant()
+                if not higher:
+                    continue             # nothing above: nothing to look for
+
+                rate = await asyncio.get_running_loop().run_in_executor(
+                    None, probe_variant, higher)
+                if rate is None:
+                    continue             # could not read it; not evidence
+                if rate >= PROBE_MARGIN:
+                    good += 1
+                    logger.debug("Higher bitrate delivered at %.1fx real time "
+                                 "(%d of %d)", rate, good, PROBE_GOOD_NEEDED)
+                else:
+                    if good:
+                        logger.debug("Higher bitrate only %.1fx real time; "
+                                     "starting the count again", rate)
+                    good = 0
+
+                if good >= PROBE_GOOD_NEEDED:
+                    good = 0
+                    moved = await self._step_up()
+                    if moved:
+                        logger.info("Link has held %dx real time for %ds; "
+                                    "moving up to %s", int(PROBE_MARGIN),
+                                    PROBE_INTERVAL * PROBE_GOOD_NEEDED, moved)
+                        self._upgrading = True
+                        await self._end_mpv_process()
+        except asyncio.CancelledError:
+            pass
+
+    async def _watch_process(self):
+        """Watch mpv, and put a live stream back on if it dies.
+
+        An explicit stop, or a new play, goes through _kill_mpv(), which
+        cancels this task before touching the process -- so reaching the
+        restart below means mpv ended on its own, which for a live stream
+        means the network took it away rather than the listener.
+        """
+        attempt = 0
+        try:
+            while True:
+                start = asyncio.get_event_loop().time()
+                silent_since = None
+                last_check = 0.0
+                played = False
+                while self._process and self._process.poll() is None:
+                    await asyncio.sleep(0.25)
+                    now = asyncio.get_event_loop().time()
+                    if now - last_check < STALL_POLL_SECS:
+                        continue
+                    last_check = now
+                    if (self._current_playback_state != 'playing'
+                            or not self._restartable()):
+                        silent_since = None
+                        continue
+                    if await self._mpv_is_silent():
+                        silent_since = silent_since or now
+                        limit = STALL_SECS if played else STARTUP_SECS
+                        if now - silent_since >= limit:
+                            logger.info(
+                                "Live stream %s for %.0fs with mpv still "
+                                "running; restarting it",
+                                "silent" if played else "never started",
+                                now - silent_since)
+                            await self._end_mpv_process()
+                            break
+                    else:
+                        played = True
+                        silent_since = None
+                if self._current_playback_state != 'playing':
+                    return
                 elapsed = asyncio.get_event_loop().time() - start
-                self._current_playback_state = 'stopped'
                 # Log stderr if mpv died quickly (likely a playback error)
                 if elapsed < 5.0 and self._process and self._process.stderr:
                     try:
@@ -476,6 +967,45 @@ class LocalPlayer(PlayerBase):
                         pass
                 self._process = None
                 logger.info("mpv process ended (after %.1fs)", elapsed)
+
+                # A stream that played for a good while and then broke is a
+                # fresh problem, not a continuing one. Time spent silent is
+                # not time spent playing, though: counting it reset the
+                # attempt on every failed start, because failing to start
+                # takes STARTUP_SECS, which is long enough to look like
+                # recovery. That left the step down below unreachable in
+                # exactly the case it was written for, and every restart
+                # logged as "attempt 1 of 5" forever.
+                if played and elapsed >= RESTART_RESET_SECS:
+                    attempt = 0
+                # An exit we asked for, to move up a rung, is not a fault:
+                # it must not count towards giving up, and must certainly
+                # not provoke a step back down.
+                if self._upgrading:
+                    self._upgrading = False
+                    attempt = 0
+                if not self._restartable() or attempt >= len(RESTART_DELAYS):
+                    self._current_playback_state = 'stopped'
+                    return
+
+                # One failed restart is enough to suspect the link cannot
+                # carry this bitrate. Trying the same one five times over
+                # would just be five more silences.
+                if attempt >= 1:
+                    lower = await self._step_down()
+                    if lower:
+                        logger.info("Restart did not hold; dropping to a "
+                                    "lower bitrate: %s", lower)
+
+                delay = RESTART_DELAYS[attempt]
+                attempt += 1
+                logger.info("Live stream ended by itself; restarting in %ss "
+                            "(attempt %d of %d)", delay, attempt,
+                            len(RESTART_DELAYS))
+                await asyncio.sleep(delay)
+                if not self._relaunch_mpv():
+                    self._current_playback_state = 'stopped'
+                    return
         except asyncio.CancelledError:
             pass
 
