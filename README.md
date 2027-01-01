@@ -217,6 +217,17 @@ menu item's other fields instead of rebuilding it — so this fork now uses upst
 - **Station names that did not fit** the arc were shortened, and the Danish stations with no
   usable artwork got their own tiles instead of a favicon.
 - **Favourites come first**, and the whole radio UI was translated into Danish.
+- **The stream is fitted to the link it has to cross.** A watchdog cannot conjure
+  bandwidth. Measured on the device against DR P3, 120 s per variant: 320k (mpv's default
+  pick) produced sound 56% of the time and mpv died after 80 s, 256k managed 12% with the
+  buffer never above 1.3 s, and 96k played 100% of the time holding 13–19 s. The link was
+  not broken; it was narrower than the stream. So when a restart does not hold, the player
+  steps down one rung of the stream's own HLS bitrate ladder, read from the master
+  playlist, and keeps stepping until the stream fits or the rungs run out. mpv's
+  `--hls-bitrate=min` is ignored here, so the variant is played directly. Nothing is
+  hardcoded about DR — a master playlist gives a ladder, anything else gives none. The
+  ladder is forgotten on every new play, so a station always starts again at full quality,
+  including the day the link can carry it.
 - **A silent stream counts as a dead one.** With the reconnect options set, mpv stops
   exiting when a live stream is lost — it stays alive and keeps trying. Measured on the
   device, that left the process running and the player reporting "playing" through four
