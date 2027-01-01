@@ -332,12 +332,18 @@ def ladder_player(variants, playing):
     return p
 
 
-def test_the_first_step_down_leaves_the_master_behind():
-    """mpv on the master playlist is already at the top rung."""
-    rungs = ["https://dr.example/320.m3u8", "https://dr.example/96.m3u8"]
+def test_the_first_step_down_skips_the_rung_mpv_was_already_on():
+    """The master playlist is the top rung, not a rung above it.
+
+    Left to itself the demuxer takes the highest variant, so stepping
+    from the master to that same variant changes the URL and nothing
+    else. On the device that wasted a full minute of silence.
+    """
+    rungs = ["https://dr.example/320.m3u8", "https://dr.example/256.m3u8",
+             "https://dr.example/96.m3u8"]
     p = ladder_player(rungs, "https://dr.example/master.m3u8")
-    assert asyncio.run(p._step_down()) == rungs[0]
-    assert rungs[0] in p._mpv_cmd and "https://dr.example/master.m3u8" not in p._mpv_cmd
+    assert asyncio.run(p._step_down()) == rungs[1], "should skip 320k"
+    assert "https://dr.example/master.m3u8" not in p._mpv_cmd
 
 
 def test_each_step_goes_one_rung_lower():

@@ -641,9 +641,12 @@ class LocalPlayer(PlayerBase):
         try:
             rung = self._variants.index(self._playing_url)
         except ValueError:
-            # Still on the master playlist, so the top rung is where mpv
-            # was already, and the next one down is the first real step.
-            rung = -1
+            # Still on the master playlist. Left to itself the demuxer
+            # takes the first and highest variant, which is the top rung,
+            # so that is where we already are -- stepping to it would
+            # change the URL and nothing else. Measured on the device, it
+            # cost a whole minute of silence to learn that twice.
+            rung = 0
         if rung + 1 >= len(self._variants):
             return None
         lower = self._variants[rung + 1]
