@@ -39,6 +39,40 @@ logging.basicConfig(
 logger = logging.getLogger('beo-player-local')
 
 
+# ffmpeg gives up the moment a live stream breaks: every one of these is
+# off by default, so a dropped connection ends playback instead of being
+# retried. reconnect_streamed is the one that decides it for radio -- a
+# live stream is not seekable, and without it ffmpeg refuses to reconnect
+# at all.
+#
+# Buffer size is deliberately left alone. Measured against DR's HLS on the
+# device, mpv already holds ~20 s of a network stream by default, and
+# raising --cache-secs/--demuxer-readahead-secs added no buffer at all
+# while costing about 5 s before the first sound. The radio was not going
+# quiet for want of buffer; it was going quiet because nothing reconnected.
+STREAM_RECONNECT = {
+    'reconnect': '1',
+    'reconnect_streamed': '1',
+    'reconnect_on_network_error': '1',
+    'reconnect_delay_max': '5',
+}
+
+
+def stream_options(url: str) -> list[str]:
+    """Reconnect flags for a network stream.
+
+    Local files get none of this: they cannot drop out.
+
+    Each option goes in its own ``-append`` rather than one
+    comma-separated ``--stream-lavf-o``, for the same reason the header
+    fields do: the list form splits on commas.
+    """
+    if not url.startswith(('http://', 'https://')):
+        return []
+    return [f'--stream-lavf-o-append={k}={v}'
+            for k, v in STREAM_RECONNECT.items()]
+
+
 class LocalPlayer(PlayerBase):
     """Local player service with mpv + go-librespot backends."""
 
@@ -115,6 +149,7 @@ class LocalPlayer(PlayerBase):
                     'mpv', '--ao=pulse', url,
                     '--no-video', '--no-terminal',
                     f'--input-ipc-server={IPC_SOCKET}',
+                    *stream_options(url),
                 ], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
                 self._active_backend = 'mpv'
                 self._current_playback_state = 'playing'
