@@ -85,7 +85,7 @@ def test_snapshot_without_router(monkeypatch):
 
     monkeypatch.setattr(svc, "_router_status", no_router)
     monkeypatch.setattr(svc, "_electricity_config", lambda: ("", "DK1"))
-    monkeypatch.setattr(svc, "_waste_config", lambda: "")
+    monkeypatch.setattr(svc, "_waste_config", lambda: (False, ""))
     snap = asyncio.run(svc.snapshot())
     assert snap["playing"] is None
     assert snap["volume"] is None
@@ -103,7 +103,7 @@ def test_snapshot_with_router(monkeypatch):
 
     monkeypatch.setattr(svc, "_router_status", router)
     monkeypatch.setattr(svc, "_electricity_config", lambda: ("", "DK1"))
-    monkeypatch.setattr(svc, "_waste_config", lambda: "")
+    monkeypatch.setattr(svc, "_waste_config", lambda: (False, ""))
     snap = asyncio.run(svc.snapshot())
     assert snap["volume"] == 32
     assert snap["output"] == "BeoLab 5"
@@ -197,6 +197,7 @@ ADDRESS = "0a3f50ad-0000-32b8-e044-0003ba298018"
     (ADDRESS, ADDRESS),
     (f"  {ADDRESS.upper()} ", ADDRESS),
     (f"https://www.kredslob.dk/printside/?standId=2990&addressId={ADDRESS}", ADDRESS),
+    (f"Testvej 1, 8000 Aarhus C ({ADDRESS})", ADDRESS),
     ("Testvej 1, 8000 Aarhus C", ""), ("../customer", ""), ("", ""), (None, ""),
 ])
 def test_waste_address_id(configured, expected):
@@ -225,13 +226,13 @@ def test_upcoming_waste_includes_today_merges_stands_and_sorts():
 
 def test_no_address_means_no_waste_tile(monkeypatch):
     svc = dashboard.DashboardService()
-    monkeypatch.setattr(svc, "_waste_config", lambda: "")
+    monkeypatch.setattr(svc, "_waste_config", lambda: (False, ""))
     assert asyncio.run(svc._waste_collections()) is None
 
 
 def test_waste_tells_unavailable_from_nothing_planned(monkeypatch):
     svc = dashboard.DashboardService()
-    monkeypatch.setattr(svc, "_waste_config", lambda: ADDRESS)
+    monkeypatch.setattr(svc, "_waste_config", lambda: (True, ADDRESS))
     answers = [OSError("down"), []]
     calls = []
 
@@ -250,3 +251,9 @@ def test_waste_tells_unavailable_from_nothing_planned(monkeypatch):
     assert asyncio.run(svc._waste_collections()) == {"pickups": []}
     asyncio.run(svc._waste_collections())
     assert calls == [ADDRESS, ADDRESS]          # the empty answer is cached too
+
+
+def test_an_address_without_its_id_is_reported(monkeypatch):
+    svc = dashboard.DashboardService()
+    monkeypatch.setattr(dashboard, "cfg", lambda *keys, default=None: "Testvej 1")
+    assert asyncio.run(svc._waste_collections()) == {"pickups": None, "error": "no_address_id"}

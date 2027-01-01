@@ -24,7 +24,8 @@ const _DASH_STRINGS = {
           unavailable: 'Dashboard unavailable — is beo-source-dashboard running?',
           days: '{n} d', hours: '{n} h', minutes: '{n} min',
           waste: 'Waste collection', wasteNone: 'No collections planned',
-          wasteDown: 'Collection calendar unavailable', wasteIn: 'in {n} days',
+          wasteDown: 'Collection calendar unavailable',
+          wasteNoId: 'The address on the config page lacks its id — paste the print link from the tømmekalender on kredslob.dk', wasteIn: 'in {n} days',
           elNow: 'Electricity now', today: 'Today', tomorrow: 'Tomorrow', forecast: 'forecast',
           elSummary: 'avg. {avg} · low {low} at {lowAt} · high {high} at {highAt}',
           elCredit: 'Prices incl. tariffs, taxes and VAT · {supplier} · {area} · stromligning.dk' },
@@ -35,7 +36,8 @@ const _DASH_STRINGS = {
           unavailable: 'Overblikket er ikke tilgængeligt — kører beo-source-dashboard?',
           days: '{n} d', hours: '{n} t', minutes: '{n} min',
           waste: 'Affaldshentning', wasteNone: 'Ingen planlagte tømninger',
-          wasteDown: 'Tømmekalenderen er ikke tilgængelig', wasteIn: 'om {n} dage',
+          wasteDown: 'Tømmekalenderen er ikke tilgængelig',
+          wasteNoId: 'Adressen på config-siden mangler sit id — indsæt linket til printsiden fra tømmekalenderen på kredslob.dk', wasteIn: 'om {n} dage',
           elNow: 'Elpris nu', today: 'I dag', tomorrow: 'I morgen', forecast: 'prognose',
           elSummary: 'gns. {avg} · lavest {low} kl. {lowAt} · højest {high} kl. {highAt}',
           elCredit: 'Priser inkl. nettarif, afgifter og moms · {supplier} · {area} · stromligning.dk' },
@@ -208,7 +210,8 @@ function _dashRenderWaste(waste) {
                 <div class="dash-pickup-what">${_dashEsc(names)}</div>
             </div>`;
     }).join('');
-    const empty = `<div class="dash-sub">${_dashEsc(_dashT(waste.pickups ? 'wasteNone' : 'wasteDown'))}</div>`;
+    const empty = `<div class="dash-sub">${_dashEsc(_dashT(
+        waste.error === 'no_address_id' ? 'wasteNoId' : waste.pickups ? 'wasteNone' : 'wasteDown'))}</div>`;
 
     box.innerHTML = `
         <div class="dash-label"><i class="ph ph-trash"></i> ${_dashEsc(_dashT('waste'))}</div>

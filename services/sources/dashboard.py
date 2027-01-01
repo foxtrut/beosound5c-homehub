@@ -264,14 +264,17 @@ class DashboardService(SourceBase):
         return supplier, area
 
     def _waste_config(self):
-        return waste_address_id(cfg("dashboard", "waste_address", default=""))
+        """(whether an address is configured at all, its id or "")."""
+        configured = str(cfg("dashboard", "waste_address", default="") or "").strip()
+        return bool(configured), waste_address_id(configured)
 
     async def on_start(self):
         supplier, area = self._electricity_config()
         log.info("Dashboard on port %d; electricity prices: %s", self.port,
                  f"{supplier} ({area})" if supplier else "off (no dashboard.electricity_supplier)")
-        log.info("Waste collections: %s",
-                 "on" if self._waste_config() else "off (no address id in dashboard.waste_address)")
+        configured, address_id = self._waste_config()
+        log.info("Waste collections: %s", "on" if address_id else
+                 "off (no address id in dashboard.waste_address)" if configured else "off")
         await self.register("available")
 
     async def on_stop(self):
@@ -337,10 +340,13 @@ class DashboardService(SourceBase):
 
     async def _waste_collections(self):
         """The next collections, cached like the prices. "pickups" is None when
-        Kredsløb has never answered, and [] when nothing is planned."""
-        address_id = self._waste_config()
-        if not address_id:
+        Kredsløb has never answered, and [] when nothing is planned. An
+        address typed without its id is reported, not silently left out."""
+        configured, address_id = self._waste_config()
+        if not configured:
             return None
+        if not address_id:
+            return {"pickups": None, "error": "no_address_id"}
         async with self._waste_lock:
             now = time.monotonic()
             stale = self._waste is None or now - self._waste_at > WASTE_TTL

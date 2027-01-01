@@ -380,7 +380,7 @@ const CFG_SOURCE_DEFS = [
     { key: 'DASHBOARD', label: 'Dashboard', hint: 'One page with the time, electricity prices, waste collections, what is playing and how the device is doing (OVERBLIK in Danish).', fields: [
         { fid: 'electricity_supplier', label: 'Net company', path: ['dashboard','electricity_supplier'], placeholder: 'e.g. dinel_c', optional: true, hint: 'The netselskab= id from a stromligning.dk/elpriser link; blank hides the prices' },
         { fid: 'electricity_area', label: 'Price area', path: ['dashboard','electricity_area'], placeholder: 'DK1', optional: true, hint: 'DK1 west of the Great Belt, DK2 east' },
-        { fid: 'waste_address', label: 'Waste collection address', path: ['dashboard','waste_address'], placeholder: 'addressId or link', optional: true, hint: 'Aarhus only: look up your address in the t&oslash;mmekalender on kredslob.dk and paste its print link; blank hides the collections' },
+        { fid: 'waste_address', label: 'Waste collection address', path: ['dashboard','waste_address'], placeholder: 'print link or address id, not just the street', optional: true, hint: 'Aarhus only: look up your address in the t&oslash;mmekalender on kredslob.dk and paste its print link; blank hides the collections' },
     ]},
     { key: 'NEWS', label: 'News', fields: [
         { fid: 'guardian_api_key', label: 'Guardian API key', path: ['news','guardian_api_key'], placeholder: 'From theguardian.com/developer' },
