@@ -1098,6 +1098,15 @@ class LocalPlayer(PlayerBase):
             return None
         return int(pos), int(dur)
 
+    async def get_seekable(self):
+        """mpv knows; go-librespot plays whole tracks and always can seek."""
+        if self._active_backend != 'mpv':
+            return None
+        value = await self._mpv_ipc_get('seekable')
+        # None while mpv is still opening the stream — not an answer, and
+        # reporting False there would blink the bar away on every track.
+        return None if value is None else bool(value)
+
     async def fade_volume(self, target: float, duration: float = 0.5):
         """Smoothly fade mpv volume to target (0-100) over duration seconds."""
         if self._active_backend != 'mpv' or not self._process or self._process.poll() is not None:

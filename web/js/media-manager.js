@@ -65,6 +65,7 @@ const DEFAULT_PLAYING_PRESET = {
         // song must reset the clock too.
         if (titleEl && titleEl.textContent !== nextTitle) {
             window.ElapsedTime?.reset();
+            window.PlayingProgress?.reset();
         }
         crossfadeText(titleEl, nextTitle);
         crossfadeText(artistEl, (data.track ? data.title : data.artist) || '—');
@@ -98,6 +99,7 @@ const DEFAULT_PLAYING_PRESET = {
     },
     onMount(container) {
         window.ElapsedTime?.start();
+        window.PlayingProgress?.start();
         const flipper = container.querySelector('.playing-flipper');
         if (flipper) {
             flipper._clickHandler = () => {
@@ -113,6 +115,7 @@ const DEFAULT_PLAYING_PRESET = {
     },
     onRemove(container) {
         window.ElapsedTime?.stop();
+        window.PlayingProgress?.stop();
         const flipper = container.querySelector('.playing-flipper');
         if (flipper?._clickHandler) {
             flipper.removeEventListener('click', flipper._clickHandler);
@@ -197,6 +200,37 @@ class MediaManager {
         }));
 
         this.updateNowPlayingView();
+    }
+
+    /**
+     * Adopt a playback state the player reported on its own.
+     *
+     * Sources that drive the local player register "paused" with the router,
+     * and that registration never becomes a media update — the registry only
+     * broadcasts source_change, and only when the active source changes. So
+     * mediaInfo.state stays "playing" through a pause and the ❚❚ glyph never
+     * appears for Jellyfin, Plex, Tidal, Apple Music, USB or news. The player
+     * knows — it is the one pausing mpv — and says so on /player/position,
+     * which playing-progress.js is already polling while PLAYING is open.
+     *
+     * Players that report their own paused media (Sonos, BlueSound, WiiM,
+     * HEOS, Mozart, ASE) and the AirPlay source are unaffected: they answer
+     * that endpoint with {"supported": false}, so nothing is reported here
+     * and the state they push wins as before.
+     */
+    applyPlaybackState(playing) {
+        const state = playing ? 'playing' : 'paused';
+        if (this.mediaInfo.state === state) return;
+        const prevState = this.mediaInfo.state;
+        this.mediaInfo = { ...this.mediaInfo, state };
+        this._syncPlaybackStateClasses(prevState, this.mediaInfo);
+        this.updateNowPlayingView();
+        // The canvas/video panel gates its cycle on this state and only
+        // retries on a track change, a video load or the menu closing — so a
+        // correction arriving in between has to say so (canvas-panel.js).
+        document.dispatchEvent(new CustomEvent('bs5c:playback-state', {
+            detail: { playing }
+        }));
     }
 
     /**

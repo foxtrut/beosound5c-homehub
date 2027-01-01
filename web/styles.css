@@ -292,6 +292,55 @@ body.playback-paused #now-playing .media-view-artwork img {
 .media-view-time.has-time,
 .immersive-info-time.has-time { visibility: visible; }
 
+/* ── Track progress (PLAYING info box) ──
+   A thin bar under the clock. playing-progress.js parks the fill where the
+   player says we are and hands it a `width <remaining>ms linear` transition,
+   so the sweep runs in CSS with nothing ticking in JS between polls.
+
+   The row follows the clock's discipline: it reserves its height for any
+   player that can report a position (.progress-reserved), so a stream with
+   no duration does not shuffle the panel, and the compensation above is
+   extended by that height so the column's total is unchanged. Two :has()
+   outrank the clock's single one, so this replaces that rule rather than
+   racing it on source order.
+
+   No bar in the immersive view: that one is for looking at the cover. */
+:root { --bs5c-progress-line: 9px; }
+
+.media-view-info:has(.media-view-time.time-supported):has(.bs5c-progress.progress-reserved) {
+  margin-top: calc(-1 * (var(--media-time-line) + var(--bs5c-progress-line)));
+}
+
+.media-view-progress {
+  width: 70%;
+  height: var(--bs5c-progress-line);
+  margin: 0 auto;
+  display: none;
+  padding-top: 6px;
+  box-sizing: border-box;
+}
+
+.media-view-progress.progress-reserved { display: block; }
+
+.bs5c-progress {
+  background: transparent;
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.bs5c-progress.progress-visible { background: rgba(255,255,255,0.18); }
+
+.bs5c-progress-fill {
+  height: 3px;
+  width: 0;
+  border-radius: 2px;
+  background: rgba(255,255,255,0.75);
+  transition: width var(--bs5c-progress-ms, 0ms) linear;
+}
+
+/* Dimmed while paused, like the artwork */
+body.playback-paused .bs5c-progress-fill { opacity: 0.55; }
+
 /* ── Immersive PLAYING mode ──
    Pure CSS transform on artwork — no layout changes, GPU-accelerated.
    JS drives all visual state via inline styles (laser tracking = no transition,
