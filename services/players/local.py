@@ -75,6 +75,16 @@ STREAM_RECONNECT = {
 RESTART_DELAYS = (2, 5, 10, 20, 30)
 RESTART_RESET_SECS = 60
 
+# mpv does not always die when a live stream is lost. With the reconnect
+# options set it stays alive and keeps trying, and on the device that is
+# what now happens: the process runs, the demuxer cache empties, and the
+# room is silent for minutes on end while the player still reports
+# "playing". Watching for the process to exit therefore misses the very
+# failure it was written for. A stream that has produced nothing for this
+# long, while nobody has paused it, is treated as dead and restarted.
+STALL_SECS = 20
+STALL_POLL_SECS = 5
+
 
 def stream_options(url: str) -> list[str]:
     """Reconnect flags for a network stream.
@@ -523,6 +533,37 @@ class LocalPlayer(PlayerBase):
             self._process = None
             return False
 
+    async def _mpv_is_silent(self) -> bool:
+        """Whether mpv is alive but producing nothing.
+
+        ``core-idle`` is mpv's own word for it. It is true while paused
+        too, which is why the caller checks the playback state first, and
+        briefly at the start of a stream, which the stall window rides
+        out. No answer at all means the socket is gone, which is not the
+        same as silence and must not trigger a restart.
+        """
+        try:
+            return bool(await self._mpv_ipc_get('core-idle'))
+        except Exception:
+            return False
+
+    async def _end_mpv_process(self):
+        """Stop mpv without cancelling this watcher.
+
+        _kill_mpv() cancels the watcher first, which is right for a stop
+        or a new station but would kill the restart we are about to do.
+        """
+        proc = self._process
+        if not proc:
+            return
+        try:
+            proc.terminate()
+            await asyncio.get_running_loop().run_in_executor(None, proc.wait, 2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        except Exception:
+            pass
+
     async def _watch_process(self):
         """Watch mpv, and put a live stream back on if it dies.
 
@@ -535,8 +576,28 @@ class LocalPlayer(PlayerBase):
         try:
             while True:
                 start = asyncio.get_event_loop().time()
+                silent_since = None
+                last_check = 0.0
                 while self._process and self._process.poll() is None:
                     await asyncio.sleep(0.25)
+                    now = asyncio.get_event_loop().time()
+                    if now - last_check < STALL_POLL_SECS:
+                        continue
+                    last_check = now
+                    if (self._current_playback_state != 'playing'
+                            or not self._restartable()):
+                        silent_since = None
+                        continue
+                    if await self._mpv_is_silent():
+                        silent_since = silent_since or now
+                        if now - silent_since >= STALL_SECS:
+                            logger.info("Live stream silent for %.0fs with mpv "
+                                        "still running; restarting it",
+                                        now - silent_since)
+                            await self._end_mpv_process()
+                            break
+                    else:
+                        silent_since = None
                 if self._current_playback_state != 'playing':
                     return
                 elapsed = asyncio.get_event_loop().time() - start

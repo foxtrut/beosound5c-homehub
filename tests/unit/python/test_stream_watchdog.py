@@ -93,3 +93,97 @@ def test_restartable_only_for_network_urls():
     assert make_player("http://live-icy.dr.dk/A/A05H.mp3")._restartable()
     assert not make_player("/media/usb/track.flac")._restartable()
     assert not make_player(LIVE, cmd=None)._restartable()
+
+
+class LiveProc:
+    """An mpv that stays up -- the stall case, not the crash case."""
+
+    def __init__(self):
+        self.stderr = None
+        self.terminated = False
+
+    def poll(self):
+        return None if not self.terminated else 0
+
+    def terminate(self):
+        self.terminated = True
+
+    def wait(self, timeout=None):
+        return 0
+
+
+def make_stalled_player(silent, url=LIVE, state="playing"):
+    p = LocalPlayer.__new__(LocalPlayer)
+    p._process = LiveProc()
+    p._current_playback_state = state
+    p._current_url = url
+    p._mpv_cmd = ["mpv", "x"]
+    p._mpv_env = {}
+
+    async def is_silent():
+        return silent
+    p._mpv_is_silent = is_silent
+    return p
+
+
+def run_until_restart(player, monkeypatch, timeout=5):
+    """Run the watcher, allowing exactly one restart, then stop."""
+    monkeypatch.setattr(local_mod, "STALL_POLL_SECS", 0)
+    monkeypatch.setattr(local_mod, "STALL_SECS", 0)
+    monkeypatch.setattr(local_mod, "RESTART_DELAYS", ())
+    restarts = []
+
+    def relaunch():
+        restarts.append(True)
+        return True
+
+    player._relaunch_mpv = relaunch
+    asyncio.run(asyncio.wait_for(player._watch_process(), timeout))
+    return restarts
+
+
+def test_a_silent_but_living_mpv_is_restarted(monkeypatch):
+    """The failure the crash watchdog misses: alive, playing, no sound."""
+    p = make_stalled_player(silent=True)
+    proc = p._process          # the watcher clears the attribute as it goes
+    run_until_restart(p, monkeypatch)
+    assert proc.terminated, "mpv should have been stopped"
+    assert p._current_playback_state == "stopped"
+
+
+def test_a_playing_stream_is_left_alone(monkeypatch):
+    """Not silent means working; the watcher must not interfere."""
+    p = make_stalled_player(silent=False)
+    monkeypatch.setattr(local_mod, "STALL_POLL_SECS", 0)
+    monkeypatch.setattr(local_mod, "STALL_SECS", 0)
+    task = asyncio.run(_run_briefly(p))
+    assert not p._process.terminated
+    assert task is None
+
+
+async def _run_briefly(player):
+    t = asyncio.ensure_future(player._watch_process())
+    await asyncio.sleep(0.4)
+    t.cancel()
+    try:
+        await t
+    except asyncio.CancelledError:
+        pass
+    return None
+
+
+def test_a_paused_stream_is_not_treated_as_stalled(monkeypatch):
+    """Pause makes mpv idle too; silence the listener chose is not a fault."""
+    p = make_stalled_player(silent=True, state="paused")
+    monkeypatch.setattr(local_mod, "STALL_POLL_SECS", 0)
+    monkeypatch.setattr(local_mod, "STALL_SECS", 0)
+    asyncio.run(_run_briefly(p))
+    assert not p._process.terminated
+
+
+def test_a_local_file_is_not_treated_as_stalled(monkeypatch):
+    p = make_stalled_player(silent=True, url="/media/usb/track.flac")
+    monkeypatch.setattr(local_mod, "STALL_POLL_SECS", 0)
+    monkeypatch.setattr(local_mod, "STALL_SECS", 0)
+    asyncio.run(_run_briefly(p))
+    assert not p._process.terminated
