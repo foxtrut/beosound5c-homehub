@@ -225,7 +225,10 @@ menu item's other fields instead of rebuilding it — so this fork now uses upst
   also watches what mpv produces: `core-idle` for 20 s, while the player still thinks it
   is playing, stops mpv and restarts the stream down the same path as a crash. Pause makes
   mpv idle too, so the playback state is checked first — silence the listener chose is not
-  a fault.
+  a fault. Silence *before* the first note is a slow start, not a stall: a stream that has
+  not yet produced sound gets 60 s rather than 20. Counting from the moment mpv was spawned
+  killed it at 20.3 s every time on a link measured at a median 17.5 s to first sound, so
+  the radio never played at all.
 - **A live stream that dies is put back on.** ffmpeg's reconnect options cover a broken
   request, not a playlist that cannot be reloaded: when the link goes away entirely the
   HLS demuxer reaches EOF and mpv exits. On a bad wifi link mpv was measured ending after
