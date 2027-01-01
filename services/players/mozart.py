@@ -204,7 +204,7 @@ class MozartPlayer(PlayerBase):
     # ── PlayerBase abstract methods ──
 
     async def play(self, uri=None, url=None, track_uri=None, meta=None,
-                   radio=False, track_uris=None) -> bool:
+                   radio=False, track_uris=None, headers=None) -> bool:
         if uri and not url:
             # A ShareLink URI (Apple Music, Spotify) names a track in a
             # streaming service. The Mozart API has no way to start one —
