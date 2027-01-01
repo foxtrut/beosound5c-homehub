@@ -9,6 +9,7 @@ See input_wakes() and wake_from_input() in services/input.py.
 """
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -122,3 +123,47 @@ def test_wake_from_input_lights_screen_clicks_and_touches_router():
     assert calls[:2] == [("backlight", True), ("click",)]
     assert ("router", "LOOP") in calls
     output_power.assert_called_once_with(beo_input.ROUTER_TOUCH)
+
+
+# ── the short power press, the other way into and out of a dark screen ───
+
+def _power_press(screen_after: bool):
+    """Press and release the power button; `screen_after` is what the
+    backlight reads once toggle_backlight has run. Returns what was asked
+    of the router: the URLs posted, and whether standby ran."""
+    beo_input.power_button_state = 0
+    beo_input.power_button_pressed_at = None
+    beo_input.last_power_press_time = 0
+    posted, standby = [], []
+
+    async def fake_output_power(url):
+        posted.append(url)
+
+    async def fake_standby():
+        standby.append(True)
+
+    with patch.object(beo_input, "toggle_backlight"), \
+         patch.object(beo_input, "do_click"), \
+         patch.object(beo_input, "is_backlight_on", return_value=screen_after), \
+         patch.object(beo_input, "_output_power", fake_output_power), \
+         patch.object(beo_input, "_standby_press_off", fake_standby), \
+         patch.object(beo_input.asyncio, "run_coroutine_threadsafe",
+                      side_effect=lambda coro, loop: asyncio.run(coro)):
+        beo_input.parse_report([0, 0, 50, 0x80], loop="LOOP")   # pressed
+        beo_input.parse_report([0, 0, 50, 0x00], loop="LOOP")   # released
+    return posted, bool(standby)
+
+
+def test_power_press_that_lights_the_screen_touches_the_router():
+    """Upstream only tells the router when the screen goes *off*. Waking it
+    with the power button left the idle clock stopped and, with a Bluetooth
+    speaker, the room silent until something else asked for the output."""
+    posted, standby = _power_press(screen_after=True)
+    assert posted == [beo_input.ROUTER_TOUCH]
+    assert standby is False
+
+
+def test_power_press_that_darkens_the_screen_goes_to_standby():
+    posted, standby = _power_press(screen_after=False)
+    assert standby is True
+    assert posted == []

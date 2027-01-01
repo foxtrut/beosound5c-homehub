@@ -894,7 +894,7 @@
             <div id="subcard-container">
                 <!-- Rendered by JS -->
             </div>
-            <div class="section-hint">
+            <div class="section-hint" id="services-hint">
                 <span class="key">UP/DOWN</span> Navigate &nbsp;
                 <span class="key">GO</span> Restart service
             </div>
@@ -1120,12 +1120,35 @@
                 fetch: async () => {
                     const resp = await fetch(`http://${BEO_SVC_HOST}:8767/bt/remotes`);
                     if (!resp.ok) throw new Error('offline');
-                    return resp.json();
+                    const remotes = await resp.json();
+                    // The speaker belongs to the router, which owns the output.
+                    // A device that plays through something else, or a router
+                    // that isn't answering, leaves the card as it always was.
+                    let speaker = null;
+                    try {
+                        const r = await fetch(`http://${BEO_SVC_HOST}:8770/router/speaker`);
+                        if (r.ok) speaker = await r.json();
+                    } catch (e) { /* no router: remotes only */ }
+                    return { remotes, speaker };
                 },
                 render: (data) => {
-                    if (!data || !Array.isArray(data)) return '<div class="subcard-body">' + row('Status', 'No data', 'dim') + '</div>';
+                    const remotes = Array.isArray(data?.remotes) ? data.remotes : [];
+                    const sp = configuredSpeaker(data);
                     let html = '';
-                    for (const r of data) {
+                    if (sp) {
+                        const state = speakerState(sp);
+                        html += '<div class="subcard-body" style="margin-bottom:12px">';
+                        html += row('Speaker', sp.name || 'Paired speaker');
+                        html += row('MAC', sp.mac);
+                        html += row('Connected', state.text, state.cls);
+                        html += row('Audio', sp.routed ? 'Playing here'
+                            : sp.connected ? 'Connected, not routed yet' : '—',
+                            sp.routed ? 'ok' : 'dim');
+                        html += '</div>';
+                    }
+                    // The speaker is a paired device too: shown above, not twice.
+                    const others = remotes.filter(r => !sp || String(r.mac).toUpperCase() !== sp.mac);
+                    for (const r of others) {
                         const name = r.name === 'BEORC' ? 'BeoRemote One' : r.name;
                         html += '<div class="subcard-body" style="margin-bottom:12px">';
                         html += row('Remote', name);
@@ -1135,10 +1158,17 @@
                         html += row('Battery', r.battery != null ? r.battery + '%' : '—');
                         html += '</div>';
                     }
-                    if (data.length === 0) {
+                    if (!sp && others.length === 0) {
                         html = '<div class="subcard-body">' + row('Remotes', 'None paired', 'dim') + '</div>';
                     }
                     return html;
+                },
+                hint: (data) => {
+                    const sp = configuredSpeaker(data);
+                    if (!sp) return null;
+                    if (sp.connecting) return 'Connecting to ' + (sp.name || 'the speaker') + '…';
+                    return '<span class="key">GO</span> ' +
+                        (sp.connected ? 'Disconnect speaker' : 'Connect speaker');
                 },
             },
             {
@@ -1331,6 +1361,24 @@
         ];
 
         // ── Helper functions ──
+
+        // What the SERVICES hint says when a card has nothing of its own to say.
+        const DEFAULT_SERVICES_HINT =
+            '<span class="key">UP/DOWN</span> Navigate &nbsp;' +
+            '<span class="key">GO</span> Restart service';
+
+        // The Bluetooth speaker this device plays through, or null when the
+        // output is something else (BeoLab 5, Sonos...) or none is paired.
+        function configuredSpeaker(data) {
+            const sp = data && data.speaker;
+            return sp && sp.configured ? sp : null;
+        }
+
+        function speakerState(sp) {
+            if (sp.connecting) return { text: 'Connecting\u2026', cls: 'warn' };
+            if (sp.connected) return { text: 'Yes', cls: 'ok' };
+            return { text: 'No', cls: 'err' };
+        }
 
         function row(label, value, cls) {
             const v = value != null ? value : '—';
@@ -1599,6 +1647,15 @@
                 }
 
                 container.innerHTML = html;
+
+                const hintEl = document.getElementById('services-hint');
+                if (hintEl) {
+                    let hint = null;
+                    if (online && card.hint) {
+                        try { hint = card.hint(data); } catch (e) { hint = null; }
+                    }
+                    hintEl.innerHTML = hint || DEFAULT_SERVICES_HINT;
+                }
 
                 // Update git tag from system data (overview and system both fetch it)
                 const tag = data?.input?.git_tag;
@@ -1996,6 +2053,13 @@
 
             restartSubcardService() {
                 const card = SUBCARDS[this.currentSubcard];
+                if (card.id === 'bluetooth') {
+                    // A speaker that dropped off is what people come to this
+                    // card for; restarting beo-bluetooth (the remote's input
+                    // service) would not bring it back.
+                    const sp = configuredSpeaker(this.subcardData[card.id]);
+                    if (sp) { this.toggleSpeaker(sp); return; }
+                }
                 if (card.id === 'reboot') {
                     // Two-press confirm: arm on first GO, reboot on second.
                     if (rebootState === 'rebooting') return;
@@ -2046,6 +2110,24 @@
 
                 // Refresh after a short delay
                 setTimeout(() => this.fetchSubcard(this.currentSubcard), 3000);
+            }
+
+            // ── Bluetooth speaker ──
+
+            async toggleSpeaker(sp) {
+                if (sp.connecting) return;     // an attempt is already running
+                const release = sp.connected;
+                // Say so on screen at once: connecting takes up to 20 seconds
+                // when the speaker is switched off. The next poll, 5s later,
+                // replaces this with what the router actually reports.
+                sp.connecting = !release;
+                if (release) { sp.connected = false; sp.routed = false; }
+                this.renderCurrentSubcard();
+                try {
+                    await fetch(`http://${BEO_SVC_HOST}:8770/router/speaker/` +
+                        (release ? 'disconnect' : 'connect'), { method: 'POST' });
+                } catch (e) { /* the next poll shows where we stand */ }
+                this.fetchSubcard(this.currentSubcard);
             }
 
             // ── BT Remotes ──

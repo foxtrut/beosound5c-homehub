@@ -270,6 +270,12 @@
             }));
         }
 
+        // The demo device plays through BeoLab 5, so the SYSTEM page's
+        // BLUETOOTH card shows the remote alone, as it does on such a device.
+        if (url.includes('/router/speaker')) {
+            return Promise.resolve(jsonResponse({ output: 'beolab5', configured: false }));
+        }
+
         if (url.includes('/router/status')) {
             return Promise.resolve(jsonResponse({
                 active_source: 'spotify', active_source_name: 'Spotify',
@@ -348,6 +354,14 @@
             return Promise.resolve(jsonResponse([
                 { name: 'BeoRemote One', mac: 'AA:BB:CC:DD:EE:FF', connected: true },
             ]));
+        }
+        if (path === '/bt/speakers') {
+            return Promise.resolve(jsonResponse([
+                { name: 'Kanto YU4', mac: '00:11:22:33:44:55', paired: false, connected: false },
+            ]));
+        }
+        if (path === '/bt/speakers/pair') {
+            return Promise.resolve(jsonResponse({ status: 'ok', message: 'Paired and connected' }));
         }
         if (path === '/update/check') {
             return Promise.resolve(jsonResponse({
