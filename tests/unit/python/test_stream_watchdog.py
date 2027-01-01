@@ -12,6 +12,7 @@ watchdog sees is mpv ending by itself.
 """
 
 import asyncio
+import time
 
 import pytest
 
@@ -40,6 +41,8 @@ def make_player(url, cmd=("mpv", "x")):
     p._mpv_env = {}
     p._playing_url = url
     p._variants = []          # no ladder: these tests are about restarting
+    p._upgrading = False
+    p._working_variant = {}
     return p
 
 
@@ -121,6 +124,10 @@ def make_stalled_player(silent, url=LIVE, state="playing"):
     p._current_url = url
     p._mpv_cmd = ["mpv", "x"]
     p._mpv_env = {}
+    p._playing_url = url
+    p._variants = []
+    p._upgrading = False
+    p._working_variant = {}
 
     async def is_silent():
         return silent
@@ -329,6 +336,8 @@ def ladder_player(variants, playing):
     p._mpv_cmd = ["mpv", "--ao=pulse", playing, "--no-video"]
     p._playing_url = playing
     p._variants = variants
+    p._upgrading = False
+    p._working_variant = {}
     return p
 
 
@@ -390,3 +399,183 @@ def test_silence_is_not_counted_as_recovery(monkeypatch):
     monkeypatch.setattr(local_mod, "RESTART_RESET_SECS", 0)
     assert run_watchdog(p, (0, 0), monkeypatch) == 2, \
         "a stream that never plays must run out of attempts, not loop"
+
+
+# --- climbing back up ---------------------------------------------------
+
+VARIANT = """#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXTINF:6.0,
+segment-1.aac
+#EXTINF:6.0,
+segment-2.aac
+"""
+
+
+class FakeSegment:
+    """A segment that takes `seconds` of wall time to hand over."""
+
+    def __init__(self, seconds, chunks=4):
+        self._seconds, self._chunks = seconds, chunks
+        self._left = chunks
+
+    def read(self, n=None):
+        if self._left <= 0:
+            return b""
+        self._left -= 1
+        time.sleep(self._seconds / self._chunks)
+        return b"x" * 1024
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def serve_probe(download_seconds):
+    def opener(url, timeout=None):
+        if url.endswith(".m3u8"):
+            return FakeResponse(VARIANT)
+        return FakeSegment(download_seconds)
+    return opener
+
+
+def test_a_fast_segment_measures_above_real_time(monkeypatch):
+    """Six seconds of audio fetched in about one means six times over."""
+    monkeypatch.setattr(local_mod.urllib.request, "urlopen", serve_probe(0.2))
+    rate = local_mod.probe_variant("https://dr.example/p3/playlist-320000.m3u8")
+    assert rate is not None and rate > 4, rate
+
+
+def test_a_segment_slower_than_its_audio_is_abandoned(monkeypatch):
+    """The probe must not drag on competing with what is playing."""
+    monkeypatch.setattr(local_mod.urllib.request, "urlopen", serve_probe(0.4))
+    monkeypatch.setattr(local_mod.time, "monotonic",
+                        _clock([0.0, 9.0, 9.0, 9.0]))
+    assert local_mod.probe_variant("https://dr.example/p3/p.m3u8") == 0.0
+
+
+def test_an_unreadable_playlist_is_not_evidence(monkeypatch):
+    def boom(url, timeout=None):
+        raise OSError("down")
+    monkeypatch.setattr(local_mod.urllib.request, "urlopen", boom)
+    assert local_mod.probe_variant("https://dr.example/p3/p.m3u8") is None
+
+
+def _clock(values):
+    it = iter(values)
+    last = [0.0]
+
+    def now():
+        try:
+            last[0] = next(it)
+        except StopIteration:
+            pass
+        return last[0]
+    return now
+
+
+def test_step_up_goes_one_rung_higher():
+    rungs = ["https://dr.example/320.m3u8", "https://dr.example/256.m3u8",
+             "https://dr.example/96.m3u8"]
+    p = ladder_player(rungs, rungs[2])
+    assert asyncio.run(p._step_up()) == rungs[1]
+    assert asyncio.run(p._step_up()) == rungs[0]
+    assert asyncio.run(p._step_up()) is None, "nothing above the top rung"
+
+
+def probing_player(rungs, playing):
+    p = ladder_player(rungs, playing)
+    p._current_playback_state = "playing"
+    p._process = LiveProc()
+    p._mpv_is_silent = _never_silent
+    return p
+
+
+async def _never_silent():
+    return False
+
+
+def run_prober(player, monkeypatch, probe_results):
+    """Feed the prober a fixed run of results, then stop it.
+
+    The prober loops forever by design, so the test cancels it once the
+    results are used up. It must not be stopped by raising out of the
+    probe itself: that call goes through a worker thread, where a
+    BaseException does not come back cleanly and the loop just hangs.
+    """
+    monkeypatch.setattr(local_mod, "PROBE_INTERVAL", 0)
+    monkeypatch.setattr(local_mod, "PROBE_MARGIN", 2.0)
+    monkeypatch.setattr(local_mod, "PROBE_GOOD_NEEDED", 4)
+    seen = {"n": 0}
+
+    def probe(url):
+        seen["n"] += 1
+        i = seen["n"] - 1
+        # Past the end, report nothing readable: that is the one answer the
+        # prober ignores, so the wind-down cannot change the outcome.
+        return probe_results[i] if i < len(probe_results) else None
+    monkeypatch.setattr(local_mod, "probe_variant", probe)
+
+    async def go():
+        task = asyncio.ensure_future(player._probe_upward())
+        # Generous, and costs nothing: each turn is a bare event-loop yield.
+        for _ in range(4000):
+            if task.done() or seen["n"] >= len(probe_results):
+                break
+            await asyncio.sleep(0)
+        # The last result still has to be acted on -- the step up happens
+        # after the probe returns, not during it.
+        for _ in range(200):
+            if task.done():
+                break
+            await asyncio.sleep(0)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(asyncio.wait_for(go(), 10))
+
+
+def test_four_good_probes_earn_the_step_up(monkeypatch):
+    rungs = ["https://dr.example/320.m3u8", "https://dr.example/96.m3u8"]
+    p = probing_player(rungs, rungs[1])
+    run_prober(p, monkeypatch, [5.0, 5.0, 5.0, 5.0])
+    assert p._playing_url == rungs[0], "should have moved up"
+    assert p._upgrading, "the watcher must be told this exit was ours"
+    assert p._process.terminated
+
+
+def test_one_bad_probe_starts_the_count_again(monkeypatch):
+    """Sustained headroom, not a lucky moment."""
+    rungs = ["https://dr.example/320.m3u8", "https://dr.example/96.m3u8"]
+    p = probing_player(rungs, rungs[1])
+    run_prober(p, monkeypatch, [5.0, 5.0, 5.0, 0.5, 5.0, 5.0, 5.0])
+    assert p._playing_url == rungs[1], "three good, one bad, three good"
+    assert not p._upgrading
+
+
+def test_an_unreadable_probe_neither_counts_nor_clears(monkeypatch):
+    rungs = ["https://dr.example/320.m3u8", "https://dr.example/96.m3u8"]
+    p = probing_player(rungs, rungs[1])
+    run_prober(p, monkeypatch, [5.0, 5.0, None, 5.0, 5.0])
+    assert p._playing_url == rungs[0], "the unreadable one is simply skipped"
+
+
+def test_the_playing_variant_is_remembered(monkeypatch):
+    """So the next play resumes here instead of laddering down again."""
+    rungs = ["https://dr.example/320.m3u8", "https://dr.example/96.m3u8"]
+    p = probing_player(rungs, rungs[1])
+    run_prober(p, monkeypatch, [0.5])
+    assert p._working_variant[p._current_url] == rungs[1]
+
+
+def test_nothing_is_probed_at_the_top_rung(monkeypatch):
+    rungs = ["https://dr.example/320.m3u8", "https://dr.example/96.m3u8"]
+    p = probing_player(rungs, rungs[0])
+    run_prober(p, monkeypatch, [5.0, 5.0, 5.0, 5.0, 5.0])
+    assert p._playing_url == rungs[0]
+    assert not p._upgrading, "there is nothing above the top to move to"

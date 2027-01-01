@@ -29,6 +29,7 @@ from urllib.parse import urljoin
 
 # Ensure services/ is on the path for sibling imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from lib.background_tasks import BackgroundTaskSet
 from lib.player_base import PlayerBase
 from lib.librespot import LibrespotClient, share_url_to_uri
 from lib.timings import USER_ACTION_HORIZON
@@ -96,6 +97,64 @@ STALL_POLL_SECS = 5
 # longer to manage it -- after which a stream that has still said nothing
 # is a stream worth restarting.
 STARTUP_SECS = 60
+
+# Climbing back up. A higher bitrate is tested by fetching one segment of
+# it and timing the download -- never by streaming it alongside the one
+# playing, which would compete for the very bandwidth being measured. A
+# segment every PROBE_INTERVAL costs a fraction of a parallel stream, and
+# the download is abandoned once it has taken as long as the audio it
+# carries, so a probe on a link that cannot manage it gives up quickly
+# instead of dragging on against the stream.
+#
+# PROBE_MARGIN is what counts as room to spare: the link must deliver the
+# higher variant at twice real time, because a stream that arrives only
+# just fast enough can never build a buffer back up after a hiccup.
+PROBE_INTERVAL = 30
+PROBE_GOOD_NEEDED = 4        # so: two unbroken minutes before switching up
+PROBE_MARGIN = 2.0
+
+
+def probe_variant(url: str) -> float | None:
+    """Seconds of audio delivered per second of download, for one segment.
+
+    Above 1 means the link carries this variant faster than it plays,
+    which is the only way a stream ever builds a buffer. None means the
+    playlist or the segment could not be read at all; 0.0 means the
+    download was abandoned for taking longer than the audio it carries.
+
+    One segment, not a parallel stream: the point is to measure the link
+    without taking it away from what is already playing.
+    """
+    try:
+        with urllib.request.urlopen(url, timeout=10) as r:
+            text = r.read(262144).decode('utf-8', 'replace')
+    except Exception:
+        return None
+    segment, seconds = None, None
+    lines = text.splitlines()
+    for i, line in enumerate(lines[:-1]):
+        if line.startswith('#EXTINF:'):
+            try:
+                seconds = float(line[len('#EXTINF:'):].split(',')[0])
+            except ValueError:
+                continue
+            nxt = lines[i + 1].strip()
+            if nxt and not nxt.startswith('#'):
+                segment = urljoin(url, nxt)      # the newest one wins
+    if not segment or not seconds:
+        return None
+    started = time.monotonic()
+    try:
+        with urllib.request.urlopen(segment, timeout=seconds) as r:
+            while True:
+                if not r.read(16384):
+                    break
+                if time.monotonic() - started > seconds:
+                    return 0.0                   # too slow to be worth it
+    except Exception:
+        return 0.0
+    elapsed = max(time.monotonic() - started, 0.001)
+    return seconds / elapsed
 
 
 def hls_variants(url: str) -> list[str]:
@@ -184,6 +243,18 @@ class LocalPlayer(PlayerBase):
         # the link can carry it.
         self._playing_url: str | None = None
         self._variants: list[str] | None = None
+        # The variant that last played properly, per station, so a station
+        # resumes where it worked instead of laddering down from the top
+        # again -- which cost about two minutes of stop-start every time.
+        self._working_variant: dict[str, str] = {}
+        # Set while mpv is being restarted to move up a rung, so the
+        # watcher knows that exit was ours and not a failure.
+        self._upgrading = False
+        # The prober runs for as long as a station plays, so it goes
+        # through the shared task set: an exception in it would otherwise
+        # be swallowed and the radio would quietly stop climbing.
+        self._tasks = BackgroundTaskSet(logger, label='local-player')
+        self._probe_task: asyncio.Task | None = None
         self._reconcile_task: asyncio.Task | None = None
         self._current_url: str | None = None  # URL mpv was started with
 
@@ -238,14 +309,22 @@ class LocalPlayer(PlayerBase):
             try:
                 env = os.environ.copy()
                 env.setdefault('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')
+                # A station resumes on the variant that last played for
+                # it. Starting at the top every time cost about two
+                # minutes of stop-start before the ladder found its way
+                # down again, and the listener heard every bit of it.
+                stream_url = self._working_variant.get(url, url)
+                if stream_url != url:
+                    logger.info("Resuming on the variant that worked: %s",
+                                stream_url)
                 self._mpv_cmd = [
-                    'mpv', '--ao=pulse', url,
+                    'mpv', '--ao=pulse', stream_url,
                     '--no-video', '--no-terminal',
                     f'--input-ipc-server={IPC_SOCKET}',
-                    *stream_options(url),
+                    *stream_options(stream_url),
                 ]
                 self._mpv_env = env
-                self._playing_url = url
+                self._playing_url = stream_url
                 self._variants = None
                 self._process = subprocess.Popen(
                     self._mpv_cmd, stdout=subprocess.DEVNULL,
@@ -254,7 +333,9 @@ class LocalPlayer(PlayerBase):
                 self._current_playback_state = 'playing'
                 self._current_url = url
                 self._watcher_task = asyncio.create_task(self._watch_process())
-                logger.info("Playing URL via mpv: %s", url)
+                self._probe_task = self._tasks.spawn(
+                    self._probe_upward(), name='variant-probe')
+                logger.info("Playing URL via mpv: %s", stream_url)
                 return True
             except Exception as e:
                 logger.error("mpv play failed: %s", e)
@@ -557,6 +638,14 @@ class LocalPlayer(PlayerBase):
 
     async def _kill_mpv(self):
         """Terminate any running mpv process."""
+        if self._probe_task:
+            self._probe_task.cancel()
+            try:
+                await self._probe_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._probe_task = None
+
         if self._watcher_task:
             self._watcher_task.cancel()
             try:
@@ -655,6 +744,98 @@ class LocalPlayer(PlayerBase):
         self._playing_url = lower
         return lower
 
+    async def _step_up(self) -> str | None:
+        """Move to the next higher bitrate, if there is one above us."""
+        if not self._mpv_cmd or not self._playing_url:
+            return None
+        if self._variants is None:
+            self._variants = await asyncio.get_running_loop().run_in_executor(
+                None, hls_variants, self._current_url)
+        try:
+            rung = self._variants.index(self._playing_url)
+        except ValueError:
+            return None                  # on the master: already at the top
+        if rung == 0:
+            return None
+        higher = self._variants[rung - 1]
+        self._mpv_cmd = [higher if arg == self._playing_url else arg
+                         for arg in self._mpv_cmd]
+        self._playing_url = higher
+        return higher
+
+    async def _higher_variant(self) -> str | None:
+        """The rung above the one playing, without moving to it."""
+        if not self._playing_url:
+            return None
+        if self._variants is None:
+            self._variants = await asyncio.get_running_loop().run_in_executor(
+                None, hls_variants, self._current_url)
+        try:
+            rung = self._variants.index(self._playing_url)
+        except ValueError:
+            return None
+        return self._variants[rung - 1] if rung > 0 else None
+
+    async def _probe_upward(self):
+        """Look for room to move up a rung, without disturbing the stream.
+
+        Every PROBE_INTERVAL this fetches a single segment of the next
+        higher variant and times it. It never streams that variant
+        alongside the one playing: that would compete for the bandwidth it
+        is trying to measure, and the listener would hear it.
+
+        PROBE_GOOD_NEEDED unbroken good results -- two minutes of a link
+        that delivers the higher variant at twice real time -- earn the
+        step up. One bad result puts the count back to zero, because the
+        point is sustained headroom, not a lucky moment.
+
+        Moving up does cost a few seconds of rebuffering: mpv has to be
+        restarted on the new URL, and there is no gapless way to change
+        variant. Two minutes of proof is the price of not spending those
+        seconds for nothing.
+        """
+        good = 0
+        try:
+            while True:
+                await asyncio.sleep(PROBE_INTERVAL)
+                if self._current_playback_state != 'playing':
+                    good = 0
+                    continue
+                # What is playing now is worth remembering, whether or not
+                # anything better turns out to be available.
+                if not await self._mpv_is_silent() and self._playing_url:
+                    self._working_variant[self._current_url] = self._playing_url
+
+                higher = await self._higher_variant()
+                if not higher:
+                    continue             # nothing above: nothing to look for
+
+                rate = await asyncio.get_running_loop().run_in_executor(
+                    None, probe_variant, higher)
+                if rate is None:
+                    continue             # could not read it; not evidence
+                if rate >= PROBE_MARGIN:
+                    good += 1
+                    logger.debug("Higher bitrate delivered at %.1fx real time "
+                                 "(%d of %d)", rate, good, PROBE_GOOD_NEEDED)
+                else:
+                    if good:
+                        logger.debug("Higher bitrate only %.1fx real time; "
+                                     "starting the count again", rate)
+                    good = 0
+
+                if good >= PROBE_GOOD_NEEDED:
+                    good = 0
+                    moved = await self._step_up()
+                    if moved:
+                        logger.info("Link has held %dx real time for %ds; "
+                                    "moving up to %s", int(PROBE_MARGIN),
+                                    PROBE_INTERVAL * PROBE_GOOD_NEEDED, moved)
+                        self._upgrading = True
+                        await self._end_mpv_process()
+        except asyncio.CancelledError:
+            pass
+
     async def _watch_process(self):
         """Watch mpv, and put a live stream back on if it dies.
 
@@ -718,6 +899,12 @@ class LocalPlayer(PlayerBase):
                 # exactly the case it was written for, and every restart
                 # logged as "attempt 1 of 5" forever.
                 if played and elapsed >= RESTART_RESET_SECS:
+                    attempt = 0
+                # An exit we asked for, to move up a rung, is not a fault:
+                # it must not count towards giving up, and must certainly
+                # not provoke a step back down.
+                if self._upgrading:
+                    self._upgrading = False
                     attempt = 0
                 if not self._restartable() or attempt >= len(RESTART_DELAYS):
                     self._current_playback_state = 'stopped'
