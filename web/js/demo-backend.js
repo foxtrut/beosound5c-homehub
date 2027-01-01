@@ -70,6 +70,7 @@
             { id: 'dr_news', title: 'DR NEWS', preset: 'dr_news', dynamic: true },
             { id: 'todo', title: 'TO-DO', preset: 'todo', dynamic: true },
             { id: 'contacts', title: 'CONTACTS', preset: 'contacts', dynamic: true },
+            { id: 'dashboard', title: 'DASHBOARD', preset: 'dashboard', dynamic: true },
             { id: 'scenes', title: 'SCENES' },
             { id: 'security', title: 'SECURITY', type: 'webpage',
               url: 'softarc/security.html' },
@@ -172,6 +173,7 @@
         '8792': 'dr_news',
         '8793': 'todo',
         '8794': 'contacts',
+        '8795': 'dashboard',
     };
 
     // Endpoint → demo file, per source. Shapes match what each service
@@ -196,6 +198,7 @@
         dr_news:     { '/articles': 'dr_news_articles.json' },
         todo:        { '/api/items': 'todo_items.json' },
         contacts:    { '/api/contacts': 'contacts.json' },
+        dashboard:   { '/api/dashboard': 'dashboard.json' },
     };
 
     // Cast receivers. Two of them, so picking one and seeing the other stay
@@ -248,6 +251,21 @@
                 { ...h, time: `${String((startHour + i) % 24).padStart(2, '0')}:00` }
             ));
         }
+        return data;
+    }
+
+    // dashboard.json's electricity prices carry fixed dates so the committed
+    // fixture stays stable; serve them as today and tomorrow so the chart has
+    // a current hour to mark.
+    function _relativizeDashboardDemo(data) {
+        const pad = n => String(n).padStart(2, '0');
+        const inDays = n => {
+            const d = new Date();
+            d.setDate(d.getDate() + n);
+            return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+        };
+        (data.electricity?.days || []).forEach((d, i) => { d.date = inDays(i); });
+        (data.waste?.pickups || []).forEach((p, i) => { p.date = inDays([1, 11, 20][i]); });
         return data;
     }
 
@@ -443,6 +461,9 @@
                     if (!r.ok) return jsonResponse([]);
                     if (file === 'weather_forecast.json') {
                         return jsonResponse(_relativizeWeatherDemo(await r.json()));
+                    }
+                    if (file === 'dashboard.json') {
+                        return jsonResponse(_relativizeDashboardDemo(await r.json()));
                     }
                     if (!KEYED_BY_PATH.has(file)) return r;
                     // Browse endpoints take a ?path= and return that level.
