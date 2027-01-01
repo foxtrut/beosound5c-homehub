@@ -229,8 +229,21 @@ menu item's other fields instead of rebuilding it — so this fork now uses upst
   and a step to that same bitrate would change the URL and nothing else. mpv's
   `--hls-bitrate=min` is ignored here, so the variant is played directly. Nothing is
   hardcoded about DR — a master playlist gives a ladder, anything else gives none. The
-  ladder is forgotten on every new play, so a station always starts again at full quality,
-  including the day the link can carry it. An episode counts as recovery, and earns a fresh
+  A station resumes on the variant that last played for it, so the ladder is walked once
+  rather than on every press — starting at the top each time cost about two minutes of
+  stop-start that the listener heard in full.
+- **Climbing back up happens in the background, on proof.** Every 30 s a prober fetches a
+  single segment of the next higher variant and times it. It never streams that variant
+  alongside the one playing: that would compete for the very bandwidth being measured, and
+  the listener would hear it. The download is abandoned once it has taken as long as the
+  audio it carries, so a probe on a link that cannot manage it gives up quickly rather than
+  dragging on against the stream. Four unbroken good results — two minutes of the link
+  delivering the higher variant at twice real time — earn the step up; one bad result puts
+  the count back to zero, because the point is sustained headroom, not a lucky moment.
+  Twice real time, because a stream that arrives only just fast enough can never rebuild a
+  buffer after a hiccup. The step up itself costs a few seconds of rebuffering: mpv has to
+  be restarted on the new URL and there is no gapless way to change variant, which is what
+  the two minutes of proof are paying for. An episode counts as recovery, and earns a fresh
   set of retries, only if the stream actually produced sound: failing to start takes 60 s,
   which measured as wall time looked exactly like a stream that had played and then broken,
   and made the step down unreachable in the very case it was built for.
