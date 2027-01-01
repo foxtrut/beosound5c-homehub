@@ -246,6 +246,12 @@
             }));
         }
 
+        // The demo device plays through BeoLab 5, so the SYSTEM page's
+        // BLUETOOTH card shows the remote alone, as it does on such a device.
+        if (url.includes('/router/speaker')) {
+            return Promise.resolve(jsonResponse({ output: 'beolab5', configured: false }));
+        }
+
         if (url.includes('/router/status')) {
             return Promise.resolve(jsonResponse({
                 active_source: 'spotify', active_source_name: 'Spotify',

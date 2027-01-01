@@ -427,3 +427,12 @@ def test_no_mac_does_nothing():
     adapter = BluetoothVolume("", 70)
     assert _run(adapter.sync_once()) is None
     assert adapter._watch is None
+
+
+def test_power_on_without_a_speaker_still_counts_as_on():
+    """The router calls power_on whenever is_on_cached() is False — on every
+    key press if an adapter with no paired speaker never admits to being on."""
+    adapter = BluetoothVolume("", 70)
+    _run(adapter.power_on())
+    assert adapter.is_on_cached() is True
+    assert adapter._watch is None

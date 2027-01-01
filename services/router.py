@@ -55,7 +55,8 @@ from lib.source_registry import (
     Source, SourceRegistry, DEFAULT_SOURCE_HANDLES, DEFAULT_SOURCE_PORTS,
 )
 from lib.transport import Transport
-from lib.volume_adapters import create_volume_adapter, infer_volume_type
+from lib.volume_adapters import (BluetoothVolume, create_volume_adapter,
+                                 infer_volume_type)
 from lib.watchdog import watchdog_loop
 
 logger = install_logging("beo-router")
@@ -1221,6 +1222,55 @@ async def handle_output_on(request: web.Request) -> web.Response:
     return web.json_response({"status": "ok", "output": "no_adapter"})
 
 
+def _bluetooth_speaker() -> BluetoothVolume | None:
+    """The speaker adapter, when a Bluetooth speaker is what we play through."""
+    volume = router_instance._volume if router_instance else None
+    return volume if isinstance(volume, BluetoothVolume) else None
+
+
+async def handle_speaker(request: web.Request) -> web.Response:
+    """GET /router/speaker — what the SYSTEM page's BLUETOOTH card shows."""
+    adapter = _bluetooth_speaker()
+    if adapter is None:
+        return web.json_response({"output": infer_volume_type(), "configured": False})
+    return web.json_response({"output": "bluetooth", **await adapter.describe()})
+
+
+async def handle_speaker_connect(request: web.Request) -> web.Response:
+    """POST /router/speaker/connect — fetch the speaker back now.
+
+    The screen's GO lands here, so waking the speaker doesn't wait for the
+    next watch tick. The connect itself runs in the background; the card
+    polls /router/speaker to see how it went.
+    """
+    adapter = _bluetooth_speaker()
+    if adapter is None:
+        return web.json_response(
+            {"status": "error", "message": "Output is not a Bluetooth speaker"},
+            status=409)
+    if not adapter.connect_in_background():
+        return web.json_response(
+            {"status": "error", "message": "No speaker paired"}, status=409)
+    logger.info("Bluetooth speaker connect asked for from the SYSTEM page")
+    return web.json_response({"status": "connecting"})
+
+
+async def handle_speaker_disconnect(request: web.Request) -> web.Response:
+    """POST /router/speaker/disconnect — let go of the speaker.
+
+    Same as standby does, so the speaker can sleep or a phone can use it.
+    Turning the wheel brings it back (the router powers the output on again).
+    """
+    adapter = _bluetooth_speaker()
+    if adapter is None:
+        return web.json_response(
+            {"status": "error", "message": "Output is not a Bluetooth speaker"},
+            status=409)
+    await adapter.power_off()
+    logger.info("Bluetooth speaker released from the SYSTEM page")
+    return web.json_response({"status": "disconnected"})
+
+
 # The device's own kiosk is opened on http://localhost (services/ui-session.sh),
 # so its reports arrive over loopback and nobody else's do.
 _LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
@@ -1503,6 +1553,9 @@ def create_app() -> web.Application:
     app.router.add_post("/router/output/off", handle_output_off)
     app.router.add_post("/router/pause_local", handle_pause_local)
     app.router.add_post("/router/output/on", handle_output_on)
+    app.router.add_get("/router/speaker", handle_speaker)
+    app.router.add_post("/router/speaker/connect", handle_speaker_connect)
+    app.router.add_post("/router/speaker/disconnect", handle_speaker_disconnect)
     app.router.add_post("/router/resync", handle_resync)
     app.router.add_post("/router/target/reload", handle_target_reload)
     app.router.add_get("/router/status", handle_status)

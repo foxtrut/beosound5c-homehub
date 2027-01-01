@@ -9,6 +9,10 @@ amplifier over AVRCP absolute volume when it supports that.
 A watch loop re-connects when the speaker was switched off or walked out of
 range and re-routes when its sink comes back. Standby disconnects, so the
 speaker can go to sleep and other devices can use it.
+
+The device's own SYSTEM page shows what ``describe()`` reports and can ask
+for the speaker back straight away with ``connect_in_background()``, without
+waiting for the next watch tick.
 """
 
 import asyncio
@@ -37,6 +41,9 @@ class BluetoothVolume(VolumeAdapter):
         self._last_volume: float | None = None
         self._tasks = BackgroundTaskSet(logger, label="bt-speaker")
         self._watch: asyncio.Task | None = None
+        # True while a connect attempt is running, so the SYSTEM page can say
+        # "Connecting" and a second GO doesn't start a second attempt.
+        self._connecting = False
         # One connect/route attempt at a time: power_on's immediate attempt
         # and the watch loop's tick would otherwise both call connect.
         self._sync_lock = asyncio.Lock()
@@ -93,6 +100,49 @@ class BluetoothVolume(VolumeAdapter):
                     await self._speaker.set_volume(sink, self._last_volume)
         return self._routed_sink
 
+    async def describe(self) -> dict:
+        """The speaker's state for the device's SYSTEM page: who it is, and
+        whether sound is actually reaching it."""
+        if not self._speaker.mac:
+            return {"configured": False}
+        info = await self._speaker.info()
+        sink = await self._speaker.find_sink()
+        return {
+            "configured": True,
+            "mac": self._speaker.mac,
+            "name": (info or {}).get("name", ""),
+            "paired": bool(info and info.get("bonded")),
+            "connected": bool(info and info.get("connected")),
+            "sink": sink,
+            "routed": sink is not None and sink == self._routed_sink,
+            "wanted": self._wanted,
+            "connecting": self._connecting,
+        }
+
+    def connect_in_background(self) -> bool:
+        """Ask for the speaker back now without making the caller wait.
+
+        Connecting takes seconds (up to 20s when the speaker is off) and both
+        callers — the router awaiting ``power_on`` inside a request handler,
+        and the SYSTEM page's GO — need an answer at once. Returns False when
+        no speaker is configured; the adapter still counts as powered on, so
+        the router doesn't ask again on every key press.
+        """
+        self._wanted = True
+        self._next_connect_at = 0.0
+        self._ensure_watch()
+        if not self._speaker.mac or self._connecting:
+            return bool(self._speaker.mac)
+        self._connecting = True
+        self._tasks.spawn(self._connect_once(), name="bt_speaker_connect")
+        return True
+
+    async def _connect_once(self) -> None:
+        try:
+            await self.sync_once()
+        finally:
+            self._connecting = False
+
     # -- VolumeAdapter --
 
     async def _apply_volume(self, volume: float) -> None:
@@ -113,13 +163,7 @@ class BluetoothVolume(VolumeAdapter):
         return await self._speaker.get_volume(sink)
 
     async def power_on(self) -> None:
-        self._wanted = True
-        self._next_connect_at = 0.0
-        self._ensure_watch()
-        # Connecting takes seconds (up to 20s when the speaker is off) and the
-        # router awaits power_on inside request handlers — start it now, but
-        # in the background.
-        self._tasks.spawn(self.sync_once(), name="bt_speaker_power_on")
+        self.connect_in_background()
 
     async def power_off(self) -> None:
         self._wanted = False
