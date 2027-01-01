@@ -22,6 +22,9 @@ config.env
 secrets.env
 services/sources/*/*.json
 
+# The radio stream rung that works on this device's link (players/local.py)
+/stream-rung
+
 # Logs
 *.log
 fetch.log
