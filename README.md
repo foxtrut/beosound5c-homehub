@@ -229,9 +229,13 @@ menu item's other fields instead of rebuilding it — so this fork now uses upst
   and a step to that same bitrate would change the URL and nothing else. mpv's
   `--hls-bitrate=min` is ignored here, so the variant is played directly. Nothing is
   hardcoded about DR — a master playlist gives a ladder, anything else gives none. The
-  A station resumes on the variant that last played for it, so the ladder is walked once
-  rather than on every press — starting at the top each time cost about two minutes of
-  stop-start that the listener heard in full.
+  The working rung is remembered and applied to *every* station, because bandwidth belongs
+  to the link rather than to the channel: remembering it per station meant each new channel
+  laddered down from the top all over again. It is written to an untracked `stream-rung`
+  file in the repo root — the same trick `device_id` uses, since deploys reset the working
+  tree hard and a file git does not know about survives that — so a restart does not start
+  the search over. A station with fewer rungs than remembered opens at its lowest, too
+  cautious rather than too hopeful; an absent or unreadable file means the top rung.
 - **Climbing back up happens in the background, on proof.** Every 30 s a prober fetches a
   single segment of the next higher variant and times it. It never streams that variant
   alongside the one playing: that would compete for the very bandwidth being measured, and
