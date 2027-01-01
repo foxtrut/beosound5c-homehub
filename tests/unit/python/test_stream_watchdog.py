@@ -130,6 +130,7 @@ def run_until_restart(player, monkeypatch, timeout=5):
     """Run the watcher, allowing exactly one restart, then stop."""
     monkeypatch.setattr(local_mod, "STALL_POLL_SECS", 0)
     monkeypatch.setattr(local_mod, "STALL_SECS", 0)
+    monkeypatch.setattr(local_mod, "STARTUP_SECS", 0)
     monkeypatch.setattr(local_mod, "RESTART_DELAYS", ())
     restarts = []
 
@@ -143,7 +144,11 @@ def run_until_restart(player, monkeypatch, timeout=5):
 
 
 def test_a_silent_but_living_mpv_is_restarted(monkeypatch):
-    """The failure the crash watchdog misses: alive, playing, no sound."""
+    """The failure the crash watchdog misses: alive, playing, no sound.
+
+    Both windows are zero here, so this covers the restart path itself.
+    Which window applies is the business of the slow-start tests below.
+    """
     p = make_stalled_player(silent=True)
     proc = p._process          # the watcher clears the attribute as it goes
     run_until_restart(p, monkeypatch)
@@ -187,3 +192,64 @@ def test_a_local_file_is_not_treated_as_stalled(monkeypatch):
     monkeypatch.setattr(local_mod, "STALL_SECS", 0)
     asyncio.run(_run_briefly(p))
     assert not p._process.terminated
+
+
+def make_slow_starter(monkeypatch, silent_polls):
+    """An mpv that says nothing for a while, then starts playing."""
+    p = make_stalled_player(silent=True)
+    calls = {"n": 0}
+
+    async def is_silent():
+        calls["n"] += 1
+        return calls["n"] <= silent_polls
+    p._mpv_is_silent = is_silent
+    monkeypatch.setattr(local_mod, "STALL_POLL_SECS", 0)
+    return p, calls
+
+
+def test_a_slow_start_is_not_a_stall(monkeypatch):
+    """The regression this cost us: mpv killed before it ever made a sound.
+
+    On the device every mpv was being stopped at exactly the stall window,
+    because core-idle is true while a stream is still connecting and
+    filling its buffer. A link that takes 17 s to produce its first note
+    never got past a 20 s window, so the radio never played at all.
+    """
+    p, _ = make_slow_starter(monkeypatch, silent_polls=40)
+    proc = p._process
+    # Short stall window, generous startup window: the stream is quiet for
+    # a good while and must still be left alone to get going.
+    monkeypatch.setattr(local_mod, "STALL_SECS", 0)
+    monkeypatch.setattr(local_mod, "STARTUP_SECS", 3600)
+    asyncio.run(_run_briefly(p))
+    assert not proc.terminated, "a stream still starting must be left alone"
+
+
+def test_a_stream_that_never_starts_is_restarted(monkeypatch):
+    """Patience has a limit: silence that never ends is still a fault."""
+    p, _ = make_slow_starter(monkeypatch, silent_polls=10 ** 6)
+    proc = p._process
+    monkeypatch.setattr(local_mod, "STARTUP_SECS", 0)
+    monkeypatch.setattr(local_mod, "RESTART_DELAYS", ())
+    p._relaunch_mpv = lambda: True
+    asyncio.run(asyncio.wait_for(p._watch_process(), 5))
+    assert proc.terminated
+
+
+def test_silence_after_sound_uses_the_short_window(monkeypatch):
+    """Once a stream has played, 20 s of nothing is a stall, not a start."""
+    p = make_stalled_player(silent=True)
+    proc = p._process
+    calls = {"n": 0}
+
+    async def is_silent():
+        calls["n"] += 1
+        return calls["n"] != 1      # plays once, then silent for good
+    p._mpv_is_silent = is_silent
+    monkeypatch.setattr(local_mod, "STALL_POLL_SECS", 0)
+    monkeypatch.setattr(local_mod, "STALL_SECS", 0)
+    monkeypatch.setattr(local_mod, "STARTUP_SECS", 3600)
+    monkeypatch.setattr(local_mod, "RESTART_DELAYS", ())
+    p._relaunch_mpv = lambda: True
+    asyncio.run(asyncio.wait_for(p._watch_process(), 5))
+    assert proc.terminated, "a stream that played and went quiet is stalled"

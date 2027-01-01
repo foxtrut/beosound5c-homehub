@@ -85,6 +85,15 @@ RESTART_RESET_SECS = 60
 STALL_SECS = 20
 STALL_POLL_SECS = 5
 
+# Silence before the first note is not a stall, it is a slow start, and
+# this link is slow: measured on the device, a stream took a median 17.5 s
+# to make its first sound. Counting silence from the moment mpv is spawned
+# killed it at 20 s every time, over and over, so the radio never got to
+# play at all. Until a stream has produced sound once, it gets this much
+# longer to manage it -- after which a stream that has still said nothing
+# is a stream worth restarting.
+STARTUP_SECS = 60
+
 
 def stream_options(url: str) -> list[str]:
     """Reconnect flags for a network stream.
@@ -578,6 +587,7 @@ class LocalPlayer(PlayerBase):
                 start = asyncio.get_event_loop().time()
                 silent_since = None
                 last_check = 0.0
+                played = False
                 while self._process and self._process.poll() is None:
                     await asyncio.sleep(0.25)
                     now = asyncio.get_event_loop().time()
@@ -590,13 +600,17 @@ class LocalPlayer(PlayerBase):
                         continue
                     if await self._mpv_is_silent():
                         silent_since = silent_since or now
-                        if now - silent_since >= STALL_SECS:
-                            logger.info("Live stream silent for %.0fs with mpv "
-                                        "still running; restarting it",
-                                        now - silent_since)
+                        limit = STALL_SECS if played else STARTUP_SECS
+                        if now - silent_since >= limit:
+                            logger.info(
+                                "Live stream %s for %.0fs with mpv still "
+                                "running; restarting it",
+                                "silent" if played else "never started",
+                                now - silent_since)
                             await self._end_mpv_process()
                             break
                     else:
+                        played = True
                         silent_since = None
                 if self._current_playback_state != 'playing':
                     return
