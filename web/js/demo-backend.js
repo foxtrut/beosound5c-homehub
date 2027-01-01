@@ -68,6 +68,7 @@
             { id: 'airplay', title: 'AIRPLAY', preset: 'airplay', dynamic: true },
             { id: 'home', title: 'HOME', type: 'webpage', url: 'softarc/home.html' },
             { id: 'dr_news', title: 'DR NEWS', preset: 'dr_news', dynamic: true },
+            { id: 'todo', title: 'TO-DO', preset: 'todo', dynamic: true },
             { id: 'scenes', title: 'SCENES' },
             { id: 'security', title: 'SECURITY', type: 'webpage',
               url: 'softarc/security.html' },
@@ -168,6 +169,7 @@
         '8779': 'radio',
         '8782': 'airplay',
         '8792': 'dr_news',
+        '8793': 'todo',
     };
 
     // Endpoint → demo file, per source. Shapes match what each service
@@ -190,6 +192,7 @@
         // reached from the emulator any other way.
         airplay:     { '/status': 'airplay_status.json' },
         dr_news:     { '/articles': 'dr_news_articles.json' },
+        todo:        { '/api/items': 'todo_items.json' },
     };
 
     // Cast receivers. Two of them, so picking one and seeing the other stay

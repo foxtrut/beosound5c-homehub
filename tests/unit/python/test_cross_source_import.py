@@ -36,7 +36,7 @@ SOURCE_MODULES = [
     "sources.radio.service",
     "sources.dr_news",
     "sources.news",
-    "sources.weather", "sources.calendar_source.service",
+    "sources.weather", "sources.calendar_source.service", "sources.todo.service",
     # sources.cd requires pyudev (Linux-only) — skipped conditionally below.
 ]
 

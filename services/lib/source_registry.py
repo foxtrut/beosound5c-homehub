@@ -28,6 +28,7 @@ DEFAULT_SOURCE_HANDLES = {
     "weather": {"go", "left", "right", "up", "down"},
     "calendar": {"go", "left", "right", "up", "down"},
     "dr_news": {"go", "left", "right", "up", "down"},
+    "todo": {"go", "left", "right", "up", "down"},
     "radio": {"play", "pause", "next", "prev", "stop", "go", "left", "right",
               "up", "down"} | _DIGITS,
     # No digits: an AirPlay session has no station or track numbering to
@@ -52,6 +53,7 @@ DEFAULT_SOURCE_PORTS = {
     "airplay": 8782,
     "audio_input": 8783,  # one service for all audio inputs
     "dr_news": 8792,
+    "todo": 8793,
     "join": 8766,
 }
 
