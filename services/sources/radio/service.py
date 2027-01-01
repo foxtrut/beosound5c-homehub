@@ -712,23 +712,38 @@ class RadioService(SourceBase):
             log.debug("Curated prewarm failed (will fetch on demand): %s", e)
 
     async def _fetch_curated(self, country: str, uuids: list[str]) -> list:
-        """Fetch curated stations by country, filtered and ordered by UUID list."""
+        """Fetch the curated stations for a country, in the listed order.
+
+        Asked for by UUID rather than by country. Fetching the country
+        meant downloading every station in it to keep a dozen: measured
+        against Denmark, 444 042 bytes to arrive at the same 12 stations
+        that 13 237 bytes of byuuid returns. On a weak link that is the
+        difference between a menu and an empty one -- the country payload
+        was arriving truncated, which is how this menu went blank.
+        """
         cache_key = f"_curated_{country}"
         now = time.time()
         cached = self._cache.get(cache_key)
         if cached and (now - cached[0]) < CACHE_TTL_CURATED:
             return cached[1]
 
-        all_stations = await self._api_get(
-            f"/json/stations/bycountryexact/{urllib.parse.quote(country)}"
-            f"?limit=500&hidebroken=true",
+        stations = await self._api_get(
+            "/json/stations/byuuid?uuids=" + ",".join(uuids),
             ttl=CACHE_TTL_CURATED,
         )
         uuid_set = set(uuids)
         uuid_order = {u: i for i, u in enumerate(uuids)}
-        filtered = [s for s in all_stations if s.get("stationuuid") in uuid_set]
+        filtered = [s for s in stations if s.get("stationuuid") in uuid_set]
         filtered.sort(key=lambda s: uuid_order.get(s.get("stationuuid"), 999))
-        self._cache[cache_key] = (now, filtered)
+        # Never cache a failure. A fetch that came back with nothing used
+        # to be stored like any other answer, and CACHE_TTL_CURATED is a
+        # day: one bad moment on the network emptied this menu until
+        # tomorrow, or until somebody restarted the service.
+        if filtered:
+            self._cache[cache_key] = (now, filtered)
+        else:
+            log.warning("No curated stations came back for %s; not caching "
+                        "that, so the next look tries again", country)
         return filtered
 
     # ── Favicon proxy ──
