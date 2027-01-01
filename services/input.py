@@ -1710,6 +1710,10 @@ _ALLOWED_SERVICES = {
     'beo-source-usb', 'beo-source-news', 'beo-source-tidal', 'beo-source-apple-music',
     'beo-source-jellyfin', 'beo-source-calendar', 'beo-source-airplay',
     'beo-airplay-out', 'beo-source-inputs', 'beo-cast',
+    'beo-source-jellyfin', 'beo-source-airplay', 'beo-airplay-out',
+    'beo-source-inputs', 'beo-cast',
+    'beo-source-jellyfin', 'beo-source-airplay',
+    'beo-source-dr-news',
     'beo-librespot', 'beo-shairport', 'beo-health', 'beo-beo6',
 }
 
