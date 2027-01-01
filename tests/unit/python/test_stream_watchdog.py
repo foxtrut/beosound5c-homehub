@@ -42,7 +42,7 @@ def make_player(url, cmd=("mpv", "x")):
     p._playing_url = url
     p._variants = []          # no ladder: these tests are about restarting
     p._upgrading = False
-    p._working_variant = {}
+    p._working_rung = 0
     return p
 
 
@@ -127,7 +127,7 @@ def make_stalled_player(silent, url=LIVE, state="playing"):
     p._playing_url = url
     p._variants = []
     p._upgrading = False
-    p._working_variant = {}
+    p._working_rung = 0
 
     async def is_silent():
         return silent
@@ -337,7 +337,7 @@ def ladder_player(variants, playing):
     p._playing_url = playing
     p._variants = variants
     p._upgrading = False
-    p._working_variant = {}
+    p._working_rung = 0
     return p
 
 
@@ -565,12 +565,69 @@ def test_an_unreadable_probe_neither_counts_nor_clears(monkeypatch):
     assert p._playing_url == rungs[0], "the unreadable one is simply skipped"
 
 
-def test_the_playing_variant_is_remembered(monkeypatch):
-    """So the next play resumes here instead of laddering down again."""
+def test_the_working_rung_is_remembered_and_saved(monkeypatch, tmp_path):
+    """Saved as a position, and to disk, so nothing starts the search over.
+
+    A position rather than the station's URL because bandwidth belongs to
+    the link: every station then opens where the link last worked, instead
+    of each one paying the ladder's cost separately.
+    """
+    store = tmp_path / "stream-rung"
+    monkeypatch.setattr(local_mod, "WORKING_RUNG_FILE", str(store))
     rungs = ["https://dr.example/320.m3u8", "https://dr.example/96.m3u8"]
     p = probing_player(rungs, rungs[1])
     run_prober(p, monkeypatch, [0.5])
-    assert p._working_variant[p._current_url] == rungs[1]
+    assert p._working_rung == 1
+    assert store.read_text().strip() == "1", "must survive a restart"
+
+
+def test_a_saved_rung_is_read_back(monkeypatch, tmp_path):
+    store = tmp_path / "stream-rung"
+    monkeypatch.setattr(local_mod, "WORKING_RUNG_FILE", str(store))
+    local_mod.save_working_rung(2)
+    assert local_mod.load_working_rung() == 2
+
+
+@pytest.mark.parametrize("content", ["", "  ", "nonsense", "-3"])
+def test_an_unusable_store_means_the_top_rung(monkeypatch, tmp_path, content):
+    """Starting too high costs a minute; too low costs quality for nothing."""
+    store = tmp_path / "stream-rung"
+    store.write_text(content)
+    monkeypatch.setattr(local_mod, "WORKING_RUNG_FILE", str(store))
+    assert local_mod.load_working_rung() == 0
+
+
+def test_a_missing_store_means_the_top_rung(monkeypatch, tmp_path):
+    monkeypatch.setattr(local_mod, "WORKING_RUNG_FILE",
+                        str(tmp_path / "nothing-here"))
+    assert local_mod.load_working_rung() == 0
+
+
+def test_a_station_opens_on_the_rung_the_link_manages(monkeypatch):
+    rungs = ["https://dr.example/320.m3u8", "https://dr.example/256.m3u8",
+             "https://dr.example/96.m3u8"]
+    p = ladder_player(rungs, "https://dr.example/master.m3u8")
+    monkeypatch.setattr(local_mod, "hls_variants", lambda url: rungs)
+    p._working_rung = 2
+    got = asyncio.run(p._variant_for_rung("https://dr.example/master.m3u8"))
+    assert got == rungs[2]
+
+
+def test_a_shorter_ladder_opens_at_its_lowest(monkeypatch):
+    """Too cautious rather than too hopeful; the prober climbs back up."""
+    short = ["https://other.example/hi.m3u8", "https://other.example/lo.m3u8"]
+    p = ladder_player(short, "https://other.example/master.m3u8")
+    monkeypatch.setattr(local_mod, "hls_variants", lambda url: short)
+    p._working_rung = 5
+    got = asyncio.run(p._variant_for_rung("https://other.example/master.m3u8"))
+    assert got == short[-1]
+
+
+def test_the_top_rung_opens_the_station_itself(monkeypatch):
+    """Nothing to substitute: the station's own URL is what should play."""
+    p = ladder_player([], "https://dr.example/master.m3u8")
+    p._working_rung = 0
+    assert asyncio.run(p._variant_for_rung("https://dr.example/master.m3u8")) is None
 
 
 def test_nothing_is_probed_at_the_top_rung(monkeypatch):

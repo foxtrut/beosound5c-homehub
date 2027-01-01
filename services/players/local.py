@@ -114,6 +114,39 @@ PROBE_GOOD_NEEDED = 4        # so: two unbroken minutes before switching up
 PROBE_MARGIN = 2.0
 
 
+# Where the link's last working rung is kept. An untracked file in the
+# repo root, the same trick device_id uses: deploys reset the working tree
+# hard, and a file git does not know about is left alone.
+BS5C_BASE_PATH = os.getenv('BS5C_BASE_PATH', os.path.dirname(os.path.dirname(
+    os.path.dirname(os.path.abspath(__file__)))))
+WORKING_RUNG_FILE = os.path.join(BS5C_BASE_PATH, 'stream-rung')
+
+
+def load_working_rung() -> int:
+    """How far down the bitrate ladder this link last managed.
+
+    A position, not a station's URL: bandwidth belongs to the link, not
+    to the channel, so every station can start where the link last worked
+    instead of each one paying the ladder's cost separately. 0 means the
+    top, which is also what an unreadable or absent file means -- starting
+    too high costs a minute, starting too low costs quality for nothing.
+    """
+    try:
+        with open(WORKING_RUNG_FILE) as f:
+            return max(0, int(f.read().strip()))
+    except Exception:
+        return 0
+
+
+def save_working_rung(rung: int) -> None:
+    """Record the rung, so a restart does not start the search over."""
+    try:
+        with open(WORKING_RUNG_FILE, 'w') as f:
+            f.write('%d\n' % rung)
+    except Exception as e:
+        logger.warning("Could not save the working bitrate rung: %s", e)
+
+
 def probe_variant(url: str) -> float | None:
     """Seconds of audio delivered per second of download, for one segment.
 
@@ -243,10 +276,10 @@ class LocalPlayer(PlayerBase):
         # the link can carry it.
         self._playing_url: str | None = None
         self._variants: list[str] | None = None
-        # The variant that last played properly, per station, so a station
+        # How far down the ladder this link last managed, so a station
         # resumes where it worked instead of laddering down from the top
         # again -- which cost about two minutes of stop-start every time.
-        self._working_variant: dict[str, str] = {}
+        self._working_rung: int = load_working_rung()
         # Set while mpv is being restarted to move up a rung, so the
         # watcher knows that exit was ours and not a failure.
         self._upgrading = False
@@ -309,13 +342,15 @@ class LocalPlayer(PlayerBase):
             try:
                 env = os.environ.copy()
                 env.setdefault('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')
-                # A station resumes on the variant that last played for
-                # it. Starting at the top every time cost about two
-                # minutes of stop-start before the ladder found its way
-                # down again, and the listener heard every bit of it.
-                stream_url = self._working_variant.get(url, url)
+                # Start where the link last worked, whatever the station.
+                # Starting at the top every time cost about two minutes of
+                # stop-start before the ladder found its way down again,
+                # and the listener heard every bit of it.
+                self._variants = None
+                stream_url = await self._variant_for_rung(url) or url
                 if stream_url != url:
-                    logger.info("Resuming on the variant that worked: %s",
+                    logger.info("Starting %d rung(s) down, where this link "
+                                "last worked: %s", self._working_rung,
                                 stream_url)
                 self._mpv_cmd = [
                     'mpv', '--ao=pulse', stream_url,
@@ -325,7 +360,6 @@ class LocalPlayer(PlayerBase):
                 ]
                 self._mpv_env = env
                 self._playing_url = stream_url
-                self._variants = None
                 self._process = subprocess.Popen(
                     self._mpv_cmd, stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE, env=env)
@@ -724,11 +758,9 @@ class LocalPlayer(PlayerBase):
         """
         if not self._mpv_cmd or not self._playing_url:
             return None
-        if self._variants is None:
-            self._variants = await asyncio.get_running_loop().run_in_executor(
-                None, hls_variants, self._current_url)
+        variants = await self._ladder()
         try:
-            rung = self._variants.index(self._playing_url)
+            rung = variants.index(self._playing_url)
         except ValueError:
             # Still on the master playlist. Left to itself the demuxer
             # takes the first and highest variant, which is the top rung,
@@ -736,28 +768,64 @@ class LocalPlayer(PlayerBase):
             # change the URL and nothing else. Measured on the device, it
             # cost a whole minute of silence to learn that twice.
             rung = 0
-        if rung + 1 >= len(self._variants):
+        if rung + 1 >= len(variants):
             return None
-        lower = self._variants[rung + 1]
+        lower = variants[rung + 1]
         self._mpv_cmd = [lower if arg == self._playing_url else arg
                          for arg in self._mpv_cmd]
         self._playing_url = lower
         return lower
 
+    async def _ladder(self) -> list[str]:
+        """This station's variants, fetched once and kept."""
+        if self._variants is None:
+            self._variants = await asyncio.get_running_loop().run_in_executor(
+                None, hls_variants, self._current_url)
+        return self._variants
+
+    async def _variant_for_rung(self, url: str) -> str | None:
+        """The variant to open a station on, given what the link manages.
+
+        None when the link is managing the top rung anyway, or when the
+        station has no ladder -- in both cases the station's own URL is
+        what should be played. A station with fewer rungs than remembered
+        is opened at its lowest: too cautious rather than too hopeful, and
+        the prober climbs back up within a couple of minutes.
+        """
+        if not self._working_rung:
+            return None
+        self._variants = await asyncio.get_running_loop().run_in_executor(
+            None, hls_variants, url)
+        if not self._variants:
+            return None
+        return self._variants[min(self._working_rung, len(self._variants) - 1)]
+
+    async def _remember_rung(self) -> None:
+        """Write down how far down the ladder this link is managing."""
+        if not self._playing_url:
+            return
+        try:
+            rung = (await self._ladder()).index(self._playing_url)
+        except ValueError:
+            rung = 0                    # still on the master: the top rung
+        if rung != self._working_rung:
+            self._working_rung = rung
+            await asyncio.get_running_loop().run_in_executor(
+                None, save_working_rung, rung)
+            logger.info("This link is managing rung %d; remembered", rung)
+
     async def _step_up(self) -> str | None:
         """Move to the next higher bitrate, if there is one above us."""
         if not self._mpv_cmd or not self._playing_url:
             return None
-        if self._variants is None:
-            self._variants = await asyncio.get_running_loop().run_in_executor(
-                None, hls_variants, self._current_url)
+        variants = await self._ladder()
         try:
-            rung = self._variants.index(self._playing_url)
+            rung = variants.index(self._playing_url)
         except ValueError:
             return None                  # on the master: already at the top
         if rung == 0:
             return None
-        higher = self._variants[rung - 1]
+        higher = variants[rung - 1]
         self._mpv_cmd = [higher if arg == self._playing_url else arg
                          for arg in self._mpv_cmd]
         self._playing_url = higher
@@ -767,14 +835,12 @@ class LocalPlayer(PlayerBase):
         """The rung above the one playing, without moving to it."""
         if not self._playing_url:
             return None
-        if self._variants is None:
-            self._variants = await asyncio.get_running_loop().run_in_executor(
-                None, hls_variants, self._current_url)
+        variants = await self._ladder()
         try:
-            rung = self._variants.index(self._playing_url)
+            rung = variants.index(self._playing_url)
         except ValueError:
             return None
-        return self._variants[rung - 1] if rung > 0 else None
+        return variants[rung - 1] if rung > 0 else None
 
     async def _probe_upward(self):
         """Look for room to move up a rung, without disturbing the stream.
@@ -803,8 +869,8 @@ class LocalPlayer(PlayerBase):
                     continue
                 # What is playing now is worth remembering, whether or not
                 # anything better turns out to be available.
-                if not await self._mpv_is_silent() and self._playing_url:
-                    self._working_variant[self._current_url] = self._playing_url
+                if not await self._mpv_is_silent():
+                    await self._remember_rung()
 
                 higher = await self._higher_variant()
                 if not higher:
