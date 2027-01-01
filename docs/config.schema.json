@@ -362,7 +362,7 @@
 
     "dashboard": {
       "type": "object",
-      "description": "DASHBOARD page (OVERBLIK in Danish). Electricity prices come from stromligning.dk's public API, all-in per kWh for one net company; without a net company the page leaves them out.",
+      "description": "DASHBOARD page (OVERBLIK in Danish). Electricity prices come from stromligning.dk's public API, all-in per kWh for one net company; without a net company the page leaves them out. Waste collections come from Kredsløb (Aarhus).",
       "properties": {
         "electricity_supplier": {
           "type": "string",
@@ -372,6 +372,10 @@
           "type": "string",
           "enum": ["DK1", "DK2", ""],
           "description": "Price area: DK1 (west of the Great Belt) or DK2 (east). Default DK1."
+        },
+        "waste_address": {
+          "type": "string",
+          "description": "The address's id in Kredsløb's tømmekalender, or the calendar's print link, which holds it as addressId=. Blank hides the waste collections."
         }
       },
       "additionalProperties": false

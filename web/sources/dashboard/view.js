@@ -23,6 +23,8 @@ const _DASH_STRINGS = {
           freeOf: '{free} GB free of {total} GB',
           unavailable: 'Dashboard unavailable — is beo-source-dashboard running?',
           days: '{n} d', hours: '{n} h', minutes: '{n} min',
+          waste: 'Waste collection', wasteNone: 'No collections planned',
+          wasteDown: 'Collection calendar unavailable', wasteIn: 'in {n} days',
           elNow: 'Electricity now', today: 'Today', tomorrow: 'Tomorrow', forecast: 'forecast',
           elSummary: 'avg. {avg} · low {low} at {lowAt} · high {high} at {highAt}',
           elCredit: 'Prices incl. tariffs, taxes and VAT · {supplier} · {area} · stromligning.dk' },
@@ -32,9 +34,18 @@ const _DASH_STRINGS = {
           freeOf: '{free} GB fri af {total} GB',
           unavailable: 'Overblikket er ikke tilgængeligt — kører beo-source-dashboard?',
           days: '{n} d', hours: '{n} t', minutes: '{n} min',
+          waste: 'Affaldshentning', wasteNone: 'Ingen planlagte tømninger',
+          wasteDown: 'Tømmekalenderen er ikke tilgængelig', wasteIn: 'om {n} dage',
           elNow: 'Elpris nu', today: 'I dag', tomorrow: 'I morgen', forecast: 'prognose',
           elSummary: 'gns. {avg} · lavest {low} kl. {lowAt} · højest {high} kl. {highAt}',
           elCredit: 'Priser inkl. nettarif, afgifter og moms · {supplier} · {area} · stromligning.dk' },
+};
+
+// Kredsløb names the fractions in Danish; one it adds later shows as it is.
+const _DASH_WASTE_EN = {
+    'Restaffald': 'Residual waste', 'Madaffald': 'Food waste', 'Plast': 'Plastic',
+    'Mad- og drikkekartoner': 'Cartons', 'Glas': 'Glass', 'Metal': 'Metal',
+    'Papir': 'Paper', 'Pap': 'Cardboard', 'Tekstiler': 'Textiles',
 };
 
 function _dashLang() {
@@ -129,12 +140,12 @@ function _dashRenderElectricity(el) {
         const low = today.hours.reduce((a, b) => (b.price < a.price ? b : a));
         const high = today.hours.reduce((a, b) => (b.price > a.price ? b : a));
         headline = `
-            <div class="dash-el-now"><span class="dash-el-big">${_dashEsc(_dashNum(current.price, 2))}</span> kr/kWh</div>
+            <div class="dash-el-head"><div class="dash-el-now"><span class="dash-el-big">${_dashEsc(_dashNum(current.price, 2))}</span> kr/kWh</div>
             <div class="dash-sub">${_dashEsc(_dashT('elSummary', {
                 avg: _dashKr(prices.reduce((a, b) => a + b, 0) / prices.length),
                 low: _dashKr(low.price), lowAt: _dashHourLabel(low.hour),
                 high: _dashKr(high.price), highAt: _dashHourLabel(high.hour),
-            }))}</div>`;
+            }))}</div></div>`;
     }
 
     const days = el.days.map(day => {
@@ -161,14 +172,52 @@ function _dashRenderElectricity(el) {
     }).join('');
 
     box.innerHTML = `
-        <div class="dash-label"><i class="ph ph-lightning"></i> ${_dashEsc(_dashT('elNow'))}</div>
+        <div class="dash-el-top">
+            <div class="dash-label"><i class="ph ph-lightning"></i> ${_dashEsc(_dashT('elNow'))}</div>
+            <div class="dash-credit">${_dashEsc(_dashT('elCredit', { supplier: el.supplier, area: el.area }))}</div>
+        </div>
         ${headline}
-        <div class="dash-days">${days}</div>
-        <div class="dash-credit">${_dashEsc(_dashT('elCredit', { supplier: el.supplier, area: el.area }))}</div>`;
+        <div class="dash-days">${days}</div>`;
+}
+
+// The next collection days side by side, today's or tomorrow's highlighted —
+// that is when the bins have to be out.
+function _dashRenderWaste(waste) {
+    const box = document.getElementById('dash-waste');
+    if (!box) return;
+    if (!waste) {
+        box.style.display = 'none';
+        return;
+    }
+    box.style.display = '';
+
+    const lang = _dashLang();
+    const midnight = new Date();
+    midnight.setHours(0, 0, 0, 0);
+    const pickups = (waste.pickups || []).map(p => {
+        const [y, m, d] = p.date.split('-').map(Number);
+        const date = new Date(y, m - 1, d);
+        const days = Math.round((date - midnight) / 86400000);   // rounded: DST days are 23/25 h
+        const when = date.toLocaleDateString(lang, { weekday: 'short', day: 'numeric', month: 'short' });
+        const title = days === 0 ? _dashT('today') : days === 1 ? _dashT('tomorrow') : when;
+        const note = days <= 1 ? when : _dashT('wasteIn', { n: days });
+        const names = p.fractions.map(f => (lang === 'da' ? f : _DASH_WASTE_EN[f] || f)).join(', ');
+        return `
+            <div class="dash-pickup${days <= 1 ? ' soon' : ''}">
+                <div class="dash-pickup-day">${_dashEsc(title)} <em>${_dashEsc(note)}</em></div>
+                <div class="dash-pickup-what">${_dashEsc(names)}</div>
+            </div>`;
+    }).join('');
+    const empty = `<div class="dash-sub">${_dashEsc(_dashT(waste.pickups ? 'wasteNone' : 'wasteDown'))}</div>`;
+
+    box.innerHTML = `
+        <div class="dash-label"><i class="ph ph-trash"></i> ${_dashEsc(_dashT('waste'))}</div>
+        ${pickups ? `<div class="dash-pickups">${pickups}</div>` : empty}`;
 }
 
 function _dashRender(data) {
     _dashRenderElectricity(data.electricity);
+    _dashRenderWaste(data.waste);
 
     const playingEl = document.getElementById('dash-playing');
     const deviceEl = document.getElementById('dash-device');
@@ -234,21 +283,29 @@ window.SourcePresets.dashboard = {
         title: 'DASHBOARD',
         content: `
             <style>
-                #dashboard-view { width:100%; height:100%; box-sizing:border-box; padding:40px 60px; color:#fff; font-weight:300; overflow-y:auto; }
-                #dashboard-view .dash-clock { margin-bottom:22px; }
+                #dashboard-view { width:100%; height:100%; box-sizing:border-box; padding:26px 60px; color:#fff; font-weight:300; overflow-y:auto; }
+                #dashboard-view .dash-clock { display:flex; align-items:baseline; gap:22px; margin-bottom:16px; }
                 #dashboard-view #dash-time { font-size:3.6rem; font-weight:200; letter-spacing:2px; line-height:1; }
-                #dashboard-view #dash-date { font-size:1.1rem; color:rgba(255,255,255,0.6); margin-top:8px; letter-spacing:0.5px; }
-                #dashboard-view .dash-tiles { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
-                #dashboard-view .dash-tile { background:rgba(255,255,255,0.06); border-radius:10px; padding:18px 22px; min-width:0; }
-                #dashboard-view .dash-label { font-size:0.8rem; letter-spacing:1px; color:rgba(255,255,255,0.45); text-transform:uppercase; margin-bottom:12px; }
+                #dashboard-view #dash-date { font-size:1.1rem; color:rgba(255,255,255,0.6); letter-spacing:0.5px; }
+                #dashboard-view .dash-tiles { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+                #dashboard-view .dash-tile { background:rgba(255,255,255,0.06); border-radius:10px; padding:13px 22px; min-width:0; }
+                #dashboard-view .dash-label { font-size:0.8rem; letter-spacing:1px; color:rgba(255,255,255,0.45); text-transform:uppercase; margin-bottom:8px; }
                 #dashboard-view .dash-label .ph { margin-right:4px; }
                 #dashboard-view .dash-title { font-size:1.5rem; font-weight:300; margin-bottom:6px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
                 #dashboard-view .dash-sub { font-size:0.95rem; color:rgba(255,255,255,0.6); line-height:1.5; overflow:hidden; text-overflow:ellipsis; }
-                #dashboard-view .dash-row { display:flex; justify-content:space-between; gap:12px; font-size:0.9rem; padding:4px 0; color:rgba(255,255,255,0.55); }
-                #dashboard-view #dash-electricity { margin-bottom:20px; }
+                #dashboard-view .dash-row { display:flex; justify-content:space-between; gap:12px; font-size:0.9rem; padding:2px 0; color:rgba(255,255,255,0.55); }
+                #dashboard-view #dash-electricity, #dashboard-view #dash-waste { margin-bottom:14px; }
+                #dashboard-view .dash-pickups { display:grid; grid-template-columns:repeat(3, 1fr); gap:20px; }
+                #dashboard-view .dash-pickup { min-width:0; font-size:0.85rem; line-height:1.35; color:rgba(255,255,255,0.55); }
+                #dashboard-view .dash-pickup-day { font-size:0.95rem; color:rgba(255,255,255,0.9); margin-bottom:3px; }
+                #dashboard-view .dash-pickup-day em { font-style:normal; font-size:0.8rem; color:rgba(255,255,255,0.45); }
+                #dashboard-view .dash-pickup.soon .dash-pickup-day { color:#7ec8ff; }
+                #dashboard-view .dash-pickup.soon .dash-pickup-what { color:rgba(255,255,255,0.9); }
+                #dashboard-view .dash-el-top { display:flex; justify-content:space-between; gap:20px; }
+                #dashboard-view .dash-el-head { display:flex; align-items:baseline; gap:22px; }
                 #dashboard-view .dash-el-now { font-size:1rem; color:rgba(255,255,255,0.6); }
                 #dashboard-view .dash-el-big { font-size:2.2rem; font-weight:200; color:#fff; }
-                #dashboard-view .dash-days { display:grid; grid-template-columns:1fr 1fr; gap:24px; margin-top:14px; }
+                #dashboard-view .dash-days { display:grid; grid-template-columns:1fr 1fr; gap:24px; margin-top:8px; }
                 #dashboard-view .dash-day-title { font-size:0.8rem; letter-spacing:0.5px; color:rgba(255,255,255,0.55); margin-bottom:6px; }
                 #dashboard-view .dash-day-title em { font-style:normal; color:rgba(255,255,255,0.35); }
                 #dashboard-view .dash-bars { display:flex; align-items:flex-end; gap:2px; height:90px; padding-top:18px; border-bottom:1px solid rgba(255,255,255,0.15); }
@@ -259,12 +316,13 @@ window.SourcePresets.dashboard = {
                 #dashboard-view .dash-bar span { position:absolute; bottom:100%; left:50%; transform:translateX(-50%); margin-bottom:3px; font-size:0.75rem; color:#fff; white-space:nowrap; }
                 #dashboard-view .dash-ticks { display:flex; justify-content:space-between; font-size:0.7rem; color:rgba(255,255,255,0.4); margin-top:4px; }
                 #dashboard-view .dash-ticks span { width:25%; }
-                #dashboard-view .dash-credit { font-size:0.7rem; letter-spacing:0.3px; color:rgba(255,255,255,0.35); margin-top:10px; }
+                #dashboard-view .dash-credit { font-size:0.7rem; letter-spacing:0.3px; color:rgba(255,255,255,0.35); }
                 #dashboard-view .dash-row b { font-weight:400; color:rgba(255,255,255,0.9); text-align:right; }
             </style>
             <div id="dashboard-view">
                 <div class="dash-clock"><div id="dash-time"></div><div id="dash-date"></div></div>
                 <div class="dash-tile" id="dash-electricity" style="display:none"></div>
+                <div class="dash-tile" id="dash-waste" style="display:none"></div>
                 <div class="dash-tiles">
                     <div class="dash-tile" id="dash-playing"></div>
                     <div class="dash-tile" id="dash-device"></div>

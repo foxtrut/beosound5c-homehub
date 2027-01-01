@@ -283,5 +283,33 @@
     ]
    }
   ]
+ },
+ "waste": {
+  "pickups": [
+   {
+    "date": "2026-10-11",
+    "fractions": [
+     "Restaffald",
+     "Madaffald"
+    ]
+   },
+   {
+    "date": "2026-10-21",
+    "fractions": [
+     "Plast",
+     "Mad- og drikkekartoner",
+     "Glas",
+     "Metal"
+    ]
+   },
+   {
+    "date": "2026-10-30",
+    "fractions": [
+     "Papir",
+     "Pap",
+     "Tekstiler"
+    ]
+   }
+  ]
  }
 }

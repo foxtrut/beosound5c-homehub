@@ -3,7 +3,8 @@
 BeoSound 5c — Dashboard (DASHBOARD on the arc, OVERBLIK in Danish).
 
 One page of at-a-glance information instead of something to browse: what is
-playing, today's and tomorrow's electricity price hour by hour, and how the
+playing, today's and tomorrow's electricity price hour by hour, the next
+waste collections at the configured address, and how the
 device itself is doing (uptime, CPU temperature, load, memory, disk, network
 address). The clock and date on the page come from the browser, so this
 service only serves what the browser cannot see itself.
@@ -19,8 +20,14 @@ same "prognose" stromligning.dk shows. Every field is optional: on a machine
 without /proc (a Mac running the services for development), with the router
 down or without a net company configured, the page leaves that part out.
 
+Waste collections come from the API behind Kredsløb's tømmekalender (Aarhus;
+no key), fetched the same way but at most every 6 hours. The API is not
+documented, so it may change without notice; the page then says the calendar
+is unavailable instead of silently showing nothing.
+
 Config (config.json):
-    "dashboard": { "electricity_supplier": "dinel_c", "electricity_area": "DK1" }
+    "dashboard": { "electricity_supplier": "dinel_c", "electricity_area": "DK1",
+                   "waste_address": "<address id>" }
 The supplier is the net company's id on stromligning.dk (the "netselskab="
 in its URLs); the area is DK1 (west of the Great Belt) or DK2 (east).
 
@@ -30,6 +37,7 @@ Port: 8795
 import asyncio
 import logging
 import os
+import re
 import shutil
 import socket
 import sys
@@ -58,6 +66,12 @@ THERMAL_ZONE = "/sys/class/thermal/thermal_zone0/temp"
 PRICES_URL = "https://stromligning.dk/api/prices"
 PRICES_TTL = 15 * 60          # seconds a fetched price list is served from cache
 PRICES_RETRY = 2 * 60         # after a failed fetch, wait this long before the next try
+
+WASTE_URL = "https://portal-api.kredslob.dk/api/calendar/address/"
+WASTE_TTL = 6 * 3600
+WASTE_RETRY = 5 * 60
+WASTE_SHOWN = 3               # upcoming collection days on the page
+_UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 
 
 def _read(path):
@@ -200,6 +214,31 @@ def electricity_days(prices, now=None):
     return days
 
 
+def waste_address_id(configured):
+    """The address id in dashboard.waste_address: the bare id, or a
+    kredslob.dk link holding it as addressId=. "" when there is none."""
+    text = str(configured or "")
+    match = (re.search(rf"addressId=({_UUID})", text, re.IGNORECASE)
+             or re.search(rf"({_UUID})", text))
+    return match.group(1).lower() if match else ""
+
+
+def upcoming_waste(stands, now=None, count=WASTE_SHOWN):
+    """The next collection days from today on, by the device's local clock, as
+    [{"date", "fractions": [...]}, ...]. An address can have several stands
+    (places with bins); what is collected on the same day is merged."""
+    today = datetime.fromtimestamp(now if now is not None else time.time()).date().isoformat()
+    days = {}
+    for stand in stands or []:
+        for load in stand.get("plannedLoads") or []:
+            date = str(load.get("date") or "")[:10]
+            if len(date) < 10 or date < today:
+                continue
+            fractions = days.setdefault(date, [])
+            fractions.extend(f for f in load.get("fractions") or [] if f not in fractions)
+    return [{"date": d, "fractions": days[d]} for d in sorted(days)[:count]]
+
+
 class DashboardService(SourceBase):
     id = "dashboard"
     name = "Dashboard"
@@ -211,19 +250,28 @@ class DashboardService(SourceBase):
         super().__init__()
         self._prices = None        # last good price list from Strømligning
         self._prices_at = 0.0      # monotonic time of that fetch
-        self._prices_tried = 0.0   # monotonic time of the last attempt
+        self._prices_tried = float("-inf")  # monotonic time of the last attempt
         self._supplier_name = ""
         self._prices_lock = asyncio.Lock()
+        self._waste = None         # last good answer from Kredsløb
+        self._waste_at = 0.0
+        self._waste_tried = float("-inf")
+        self._waste_lock = asyncio.Lock()
 
     def _electricity_config(self):
         supplier = str(cfg("dashboard", "electricity_supplier", default="") or "").strip()
         area = str(cfg("dashboard", "electricity_area", default="DK1") or "DK1").strip().upper()
         return supplier, area
 
+    def _waste_config(self):
+        return waste_address_id(cfg("dashboard", "waste_address", default=""))
+
     async def on_start(self):
         supplier, area = self._electricity_config()
         log.info("Dashboard on port %d; electricity prices: %s", self.port,
                  f"{supplier} ({area})" if supplier else "off (no dashboard.electricity_supplier)")
+        log.info("Waste collections: %s",
+                 "on" if self._waste_config() else "off (no address id in dashboard.waste_address)")
         await self.register("available")
 
     async def on_stop(self):
@@ -277,8 +325,37 @@ class DashboardService(SourceBase):
         return {"area": area, "supplier": self._supplier_name or supplier,
                 "days": electricity_days(self._prices)}
 
+    async def _fetch_waste(self, address_id):
+        async with self._http_session.get(
+            WASTE_URL + address_id, timeout=aiohttp.ClientTimeout(total=10),
+        ) as resp:
+            resp.raise_for_status()
+            stands = await resp.json()
+        if not isinstance(stands, list):
+            raise ValueError("no list of stands in the answer")
+        return stands
+
+    async def _waste_collections(self):
+        """The next collections, cached like the prices. "pickups" is None when
+        Kredsløb has never answered, and [] when nothing is planned."""
+        address_id = self._waste_config()
+        if not address_id:
+            return None
+        async with self._waste_lock:
+            now = time.monotonic()
+            stale = self._waste is None or now - self._waste_at > WASTE_TTL
+            if stale and now - self._waste_tried > WASTE_RETRY:
+                self._waste_tried = now
+                try:
+                    self._waste = await self._fetch_waste(address_id)
+                    self._waste_at = now
+                except Exception as e:
+                    log.warning("Waste collections unavailable: %s", type(e).__name__)
+        return {"pickups": None if self._waste is None else upcoming_waste(self._waste)}
+
     async def snapshot(self):
-        status, electricity = await asyncio.gather(self._router_status(), self._electricity())
+        status, electricity, waste = await asyncio.gather(
+            self._router_status(), self._electricity(), self._waste_collections())
         return {
             "device": cfg("device", default="BeoSound 5c"),
             "hostname": socket.gethostname(),
@@ -293,6 +370,7 @@ class DashboardService(SourceBase):
             "output": (status or {}).get("output_device"),
             "playing": summarise_playing(status),
             "electricity": electricity,
+            "waste": waste,
         }
 
     async def _handle_dashboard(self, request):

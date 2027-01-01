@@ -85,11 +85,12 @@ def test_snapshot_without_router(monkeypatch):
 
     monkeypatch.setattr(svc, "_router_status", no_router)
     monkeypatch.setattr(svc, "_electricity_config", lambda: ("", "DK1"))
+    monkeypatch.setattr(svc, "_waste_config", lambda: "")
     snap = asyncio.run(svc.snapshot())
     assert snap["playing"] is None
     assert snap["volume"] is None
     for key in ("device", "hostname", "ip", "time", "uptime_s", "load",
-                "memory", "cpu_temp_c", "disk", "output", "electricity"):
+                "memory", "cpu_temp_c", "disk", "output", "electricity", "waste"):
         assert key in snap
 
 
@@ -102,6 +103,7 @@ def test_snapshot_with_router(monkeypatch):
 
     monkeypatch.setattr(svc, "_router_status", router)
     monkeypatch.setattr(svc, "_electricity_config", lambda: ("", "DK1"))
+    monkeypatch.setattr(svc, "_waste_config", lambda: "")
     snap = asyncio.run(svc.snapshot())
     assert snap["volume"] == 32
     assert snap["output"] == "BeoLab 5"
@@ -184,3 +186,67 @@ def test_prices_are_cached_and_a_failure_keeps_the_last_list(monkeypatch):
     again = asyncio.run(svc._electricity())
     assert len(calls) == 2                      # tried again once stale ...
     assert again["days"] == first["days"]       # ... and kept the old list
+
+
+# ── Waste collections ──
+
+ADDRESS = "0a3f50ad-0000-32b8-e044-0003ba298018"
+
+
+@pytest.mark.parametrize("configured, expected", [
+    (ADDRESS, ADDRESS),
+    (f"  {ADDRESS.upper()} ", ADDRESS),
+    (f"https://www.kredslob.dk/printside/?standId=2990&addressId={ADDRESS}", ADDRESS),
+    ("Testvej 1, 8000 Aarhus C", ""), ("../customer", ""), ("", ""), (None, ""),
+])
+def test_waste_address_id(configured, expected):
+    assert dashboard.waste_address_id(configured) == expected
+
+
+def _load(date, *fractions):
+    return {"date": f"{date}T00:00:00+00:00", "fractions": list(fractions)}
+
+
+def test_upcoming_waste_includes_today_merges_stands_and_sorts():
+    stands = [
+        {"plannedLoads": [_load("2027-01-12", "Restaffald"), _load("2027-01-01", "Glas"),
+                          _load("2027-01-02", "Plast", "Metal")]},
+        {"plannedLoads": [_load("2027-01-12", "Restaffald", "Madaffald"),
+                          _load("2027-01-22", "Papir"), _load("2027-01-26", "Pap")]},
+        {"plannedLoads": None},
+    ]
+    evening = time.mktime((2027, 1, 2, 23, 30, 0, 0, 0, -1))
+    assert dashboard.upcoming_waste(stands, now=evening) == [
+        {"date": "2027-01-02", "fractions": ["Plast", "Metal"]},
+        {"date": "2027-01-12", "fractions": ["Restaffald", "Madaffald"]},
+        {"date": "2027-01-22", "fractions": ["Papir"]},
+    ]
+
+
+def test_no_address_means_no_waste_tile(monkeypatch):
+    svc = dashboard.DashboardService()
+    monkeypatch.setattr(svc, "_waste_config", lambda: "")
+    assert asyncio.run(svc._waste_collections()) is None
+
+
+def test_waste_tells_unavailable_from_nothing_planned(monkeypatch):
+    svc = dashboard.DashboardService()
+    monkeypatch.setattr(svc, "_waste_config", lambda: ADDRESS)
+    answers = [OSError("down"), []]
+    calls = []
+
+    async def fetch(address_id):
+        calls.append(address_id)
+        answer = answers[len(calls) - 1]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(svc, "_fetch_waste", fetch)
+    assert asyncio.run(svc._waste_collections()) == {"pickups": None}
+    asyncio.run(svc._waste_collections())
+    assert len(calls) == 1                      # waits before trying again
+    svc._waste_tried -= dashboard.WASTE_RETRY + 1
+    assert asyncio.run(svc._waste_collections()) == {"pickups": []}
+    asyncio.run(svc._waste_collections())
+    assert calls == [ADDRESS, ADDRESS]          # the empty answer is cached too

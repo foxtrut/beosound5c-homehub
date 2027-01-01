@@ -216,6 +216,12 @@ def build() -> dict[str, object]:
                     1.12, 1.02, 0.96, 0.91, 0.87, 0.90, 1.10, 1.19, 1.22, 1.10, 0.96, 0.82,
                     0.72, 0.58, 0.61, 0.76, 1.06, 1.91, 2.44, 2.71, 2.55, 1.87, 1.80, 1.66])]},
         ]},
+        # Served as tomorrow, in 11 and in 20 days (demo-backend.js).
+        "waste": {"pickups": [
+            {"date": "2026-10-11", "fractions": ["Restaffald", "Madaffald"]},
+            {"date": "2026-10-21", "fractions": ["Plast", "Mad- og drikkekartoner", "Glas", "Metal"]},
+            {"date": "2026-10-30", "fractions": ["Papir", "Pap", "Tekstiler"]},
+        ]},
     }
 
     files["config.json"] = {

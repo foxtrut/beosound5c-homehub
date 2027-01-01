@@ -225,13 +225,14 @@
     // fixture stays stable; serve them as today and tomorrow so the chart has
     // a current hour to mark.
     function _relativizeDashboardDemo(data) {
-        const days = data.electricity?.days;
-        if (Array.isArray(days)) {
-            const pad = n => String(n).padStart(2, '0');
-            const key = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-            const day = new Date();
-            days.forEach(d => { d.date = key(day); day.setDate(day.getDate() + 1); });
-        }
+        const pad = n => String(n).padStart(2, '0');
+        const inDays = n => {
+            const d = new Date();
+            d.setDate(d.getDate() + n);
+            return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+        };
+        (data.electricity?.days || []).forEach((d, i) => { d.date = inDays(i); });
+        (data.waste?.pickups || []).forEach((p, i) => { p.date = inDays([1, 11, 20][i]); });
         return data;
     }
 
