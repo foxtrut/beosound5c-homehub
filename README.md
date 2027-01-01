@@ -203,9 +203,13 @@ menu item's other fields instead of rebuilding it — so this fork now uses upst
 
 - **The Danish DR channels played the wrong region:** the list said Østjylland while P4
   København came out of the speakers.
-- **DR's HLS streams do not play on this device**, so the channels are back on Icecast — in
-  AAC 325k from the origin that works — and the subtitle no longer claims MP3 128k while AAC
-  is playing.
+- **The DR channels play from a working origin.** The Radio Browser database's "(AAC)"
+  entries point at a DR origin that answers 404, which is what made them unplayable, and
+  its other DR entries are the MP3 ones. The channels now stream DR's own AAC 325k HLS
+  from `drliveradio2` instead, through `masterab.m3u8` so ffmpeg picks the variant it can
+  actually fetch; each URL was played on the device before being added. DR Nyheder has no
+  slug on that origin and stays MP3. The codec and bitrate travel with the URL, so the
+  subtitle no longer claims MP3 128k while AAC is playing.
 - **What is playing is read from the stream's own ICY metadata**, the poll wakes on a station
   change instead of waiting out its interval, and it is never started inside a play. The song
   title is kept out of the immersive view, and the track field is let through to the views
