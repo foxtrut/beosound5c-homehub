@@ -58,6 +58,24 @@ STREAM_RECONNECT = {
 }
 
 
+# When mpv dies on a live stream, how long to wait before each attempt to
+# put it back on, and how long a stream must have survived before the count
+# starts over. ffmpeg's reconnect options cover a broken request, not a
+# playlist that cannot be reloaded: when the link goes away entirely the
+# HLS demuxer reaches EOF and mpv exits. Measured on the device, that is
+# exactly what happens -- mpv ended after 68 s on a bad wifi link -- and
+# nothing brought it back, so the room stayed quiet long after the network
+# returned. The first retry is quick because the gap is audible; the later
+# ones back off so a station that is genuinely gone is not hammered.
+# A stream that played for this long before breaking counts as having
+# recovered, and the attempt count starts over. It sits below the ~68 s
+# the device was measured managing between drops, so a radio that keeps
+# being cut off keeps being brought back, while a station that dies
+# almost at once is given five tries and then left alone.
+RESTART_DELAYS = (2, 5, 10, 20, 30)
+RESTART_RESET_SECS = 60
+
+
 def stream_options(url: str) -> list[str]:
     """Reconnect flags for a network stream.
 
@@ -91,6 +109,10 @@ class LocalPlayer(PlayerBase):
         # Which backend is currently active: "mpv", "librespot", or None
         self._active_backend: str | None = None
         self._stop_time: float = 0  # monotonic time of last explicit stop
+        # The argv and environment mpv was last started with, so the
+        # watchdog can put an interrupted live stream back on unchanged.
+        self._mpv_cmd: list[str] | None = None
+        self._mpv_env: dict | None = None
         self._reconcile_task: asyncio.Task | None = None
         self._current_url: str | None = None  # URL mpv was started with
 
@@ -145,12 +167,16 @@ class LocalPlayer(PlayerBase):
             try:
                 env = os.environ.copy()
                 env.setdefault('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')
-                self._process = subprocess.Popen([
+                self._mpv_cmd = [
                     'mpv', '--ao=pulse', url,
                     '--no-video', '--no-terminal',
                     f'--input-ipc-server={IPC_SOCKET}',
                     *stream_options(url),
-                ], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+                ]
+                self._mpv_env = env
+                self._process = subprocess.Popen(
+                    self._mpv_cmd, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE, env=env)
                 self._active_backend = 'mpv'
                 self._current_playback_state = 'playing'
                 self._current_url = url
@@ -476,15 +502,44 @@ class LocalPlayer(PlayerBase):
             self._process = None
         self._current_url = None
 
-    async def _watch_process(self):
-        """Watch for mpv process exit."""
+    def _restartable(self) -> bool:
+        """Whether what just died is worth putting back on.
+
+        A live stream is; a file that reached its end is not, and neither
+        is anything we have no argv for.
+        """
+        return bool(self._mpv_cmd) and bool(self._current_url) and \
+            self._current_url.startswith(('http://', 'https://'))
+
+    def _relaunch_mpv(self) -> bool:
+        """Start mpv again on exactly the argv it had before."""
         try:
-            start = asyncio.get_event_loop().time()
-            while self._process and self._process.poll() is None:
-                await asyncio.sleep(0.25)
-            if self._current_playback_state == 'playing':
+            self._process = subprocess.Popen(
+                self._mpv_cmd, stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE, env=self._mpv_env)
+            return True
+        except Exception as e:
+            logger.error("mpv restart failed: %s", e)
+            self._process = None
+            return False
+
+    async def _watch_process(self):
+        """Watch mpv, and put a live stream back on if it dies.
+
+        An explicit stop, or a new play, goes through _kill_mpv(), which
+        cancels this task before touching the process -- so reaching the
+        restart below means mpv ended on its own, which for a live stream
+        means the network took it away rather than the listener.
+        """
+        attempt = 0
+        try:
+            while True:
+                start = asyncio.get_event_loop().time()
+                while self._process and self._process.poll() is None:
+                    await asyncio.sleep(0.25)
+                if self._current_playback_state != 'playing':
+                    return
                 elapsed = asyncio.get_event_loop().time() - start
-                self._current_playback_state = 'stopped'
                 # Log stderr if mpv died quickly (likely a playback error)
                 if elapsed < 5.0 and self._process and self._process.stderr:
                     try:
@@ -496,6 +551,24 @@ class LocalPlayer(PlayerBase):
                         pass
                 self._process = None
                 logger.info("mpv process ended (after %.1fs)", elapsed)
+
+                # A stream that played for a good while and then broke is a
+                # fresh problem, not a continuing one.
+                if elapsed >= RESTART_RESET_SECS:
+                    attempt = 0
+                if not self._restartable() or attempt >= len(RESTART_DELAYS):
+                    self._current_playback_state = 'stopped'
+                    return
+
+                delay = RESTART_DELAYS[attempt]
+                attempt += 1
+                logger.info("Live stream ended by itself; restarting in %ss "
+                            "(attempt %d of %d)", delay, attempt,
+                            len(RESTART_DELAYS))
+                await asyncio.sleep(delay)
+                if not self._relaunch_mpv():
+                    self._current_playback_state = 'stopped'
+                    return
         except asyncio.CancelledError:
             pass
 
