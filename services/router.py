@@ -70,6 +70,28 @@ INPUT_WEBHOOK_URL = INPUT_WEBHOOK
 # Static menu IDs — these are built-in views (not dynamic sources)
 STATIC_VIEWS = {"showing", "system", "scenes", "playing"}
 
+# Arc menu label overrides, keyed by config.json's top-level "language"
+# (default "auto" — follows the browser/Chromium locale, no override here).
+# Keyed by source id, not by the config-file title, since config.json's menu
+# keys are themselves the display strings (see _parse_menu). Proper nouns
+# (SPOTIFY, TIDAL, CD, USB, RADIO, SYSTEM, AIRPLAY…) read the same in Danish,
+# so they're simply absent here and fall back to the configured title.
+MENU_LABELS = {
+    "da": {
+        "playing": "AFSPILLER", "join": "HØJTTALERE", "news": "NYHEDER",
+        "scenes": "SCENER", "security": "SIKKERHED", "showing": "VISER",
+        "weather": "VEJR", "calendar": "KALENDER",
+        "todo": "HUSKELISTE",
+        "contacts": "KONTAKTER",
+        "dashboard": "OVERBLIK",
+        "dr_news": "DR NYHEDER",
+        # Added upstream in v0.12–v0.15. "home" and "cast" are the ids
+        # derived from the menu keys HOME and CAST; "speaker_input" is
+        # the INPUT entry the router inserts for BeoLab 5 on PowerLink.
+        "home": "HJEM", "cast": "SKÆRM", "speaker_input": "INDGANG",
+    },
+}
+
 # Player types whose speakers can group/target other rooms — these surface the
 # SPEAKERS menu entry. Local/powerlink produce audio on-device and never do.
 # Must stay in sync with players that return supports_grouping() → True; add
@@ -160,6 +182,10 @@ class EventRouter:
                            "config": {"url": "softarc/speaker_input.html"}}
             system_idx = next((i for i, e in enumerate(items) if e["id"] == "system"), len(items))
             items.insert(system_idx, input_entry)
+        labels = MENU_LABELS.get(str(cfg("language", default="auto")).lower(), {})
+        for item in items:
+            if item["id"] in labels:
+                item["title"] = labels[item["id"]]
 
         for item in items:
             if "url" in item["config"]:
