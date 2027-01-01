@@ -143,6 +143,15 @@ that is switched off takes up to twenty seconds, so GO answers at once and the c
 "Connecting" until the router reports otherwise. On a device that plays through anything
 else the card is exactly what it was.
 
+Most of the time you should not have to press anything: waking the screen fetches the
+speaker back. Upstream powers the output on for volume, a source press or unmute, which
+is fine for a BeoLab 5 and leaves a Bluetooth speaker a few seconds behind whatever you
+just did. Any wake now tells the router the device is in use -- the short power press
+included, which used to say nothing on the way up -- and the router starts connecting
+then. Only for Bluetooth output, and only when standby had let the speaker go. A
+consequence worth knowing: letting go of the speaker with GO lasts until the next wake or
+volume turn, the same as it always did for standby.
+
 ### Good to know
 
 - **The phone pages are for the home network.** To-do (8793) and Contacts (8794) have no
