@@ -1506,6 +1506,16 @@ async def handle_touch(request: web.Request) -> web.Response:
     wake/screen_on commands never hit `route_event` or `/router/volume`.
     """
     router_instance.touch_activity()
+    # Standby disconnects a Bluetooth speaker on purpose, and upstream only
+    # fetches it back on volume, a source press or unmute — so the room
+    # stayed silent until you happened to touch the right thing, and then
+    # waited the few seconds connecting takes. Waking the screen already
+    # says the device is in use, so ask for the speaker then. Every other
+    # kind of output behaves exactly as it did.
+    speaker = _bluetooth_speaker()
+    if speaker is not None and speaker.is_on_cached() is False:
+        logger.info("Screen woke — fetching the Bluetooth speaker back")
+        speaker.connect_in_background()
     return web.json_response({"status": "ok"})
 
 

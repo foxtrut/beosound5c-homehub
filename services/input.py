@@ -2679,6 +2679,15 @@ def parse_report(rep: list, loop=None):
                         asyncio.run_coroutine_threadsafe(_standby_press_off(), loop)
                     except Exception:
                         pass
+                else:
+                    # Screen on: tell the router the device is in use, the
+                    # same touch any other wake sends. It restarts the
+                    # auto-standby idle clock and fetches a Bluetooth
+                    # speaker back while you walk over to the wheel.
+                    try:
+                        asyncio.run_coroutine_threadsafe(_output_power(ROUTER_TOUCH), loop)
+                    except Exception:
+                        pass
                 last_power_press_time = current_time
                 # Create button event for power button release
                 btn_evt = {'button': 'power'}

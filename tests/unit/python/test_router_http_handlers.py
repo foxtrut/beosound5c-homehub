@@ -30,6 +30,7 @@ from router import (
     handle_speaker,
     handle_speaker_connect,
     handle_speaker_disconnect,
+    handle_touch,
     handle_view,
     handle_volume_report,
     handle_volume_set,
@@ -464,3 +465,55 @@ class TestSpeakerCard:
         for handler in (handle_speaker_connect, handle_speaker_disconnect):
             resp = _run(handler(_FakeRequest()))
             assert resp.status == 409
+
+
+# ── handle_touch: waking the screen fetches the speaker back ─────────
+
+
+class TestWakeConnectsTheSpeaker:
+    def test_wake_asks_for_a_speaker_that_standby_let_go(self, fake_router_instance):
+        speaker = _StubSpeaker(connected=True)
+        adapter = _bt_adapter(speaker)
+        fake_router_instance._volume = adapter
+
+        async def standby_then_wake():
+            await adapter.power_off()
+            assert speaker.calls == ["disconnect"]
+            await handle_touch(_FakeRequest())
+            await asyncio.sleep(0.01)
+            assert "connect" in speaker.calls
+            await adapter.close()
+
+        _run(standby_then_wake())
+        fake_router_instance.touch_activity.assert_called()
+
+    def test_wake_while_the_speaker_is_wanted_changes_nothing(self, fake_router_instance):
+        """Line-in and HA touch the router repeatedly; one connect is enough."""
+        speaker = _StubSpeaker(connected=True)
+        adapter = _bt_adapter(speaker)
+        fake_router_instance._volume = adapter
+
+        async def three_touches():
+            for _ in range(3):
+                await handle_touch(_FakeRequest())
+            await asyncio.sleep(0.01)
+            assert speaker.calls == []
+            await adapter.close()
+
+        _run(three_touches())
+
+    def test_wake_leaves_other_outputs_alone(self, fake_router_instance):
+        """A BeoLab 5 is powered on by volume or a source press, as upstream
+        does it — waking the screen must not start talking to it."""
+        adapter = MagicMock()
+        adapter.is_on_cached = MagicMock(return_value=False)
+        adapter.power_on = AsyncMock()
+        fake_router_instance._volume = adapter
+        resp = _run(handle_touch(_FakeRequest()))
+        assert resp.status == 200
+        adapter.power_on.assert_not_called()
+
+    def test_wake_without_an_adapter_still_resets_the_idle_clock(self, fake_router_instance):
+        fake_router_instance._volume = None
+        assert _run(handle_touch(_FakeRequest())).status == 200
+        fake_router_instance.touch_activity.assert_called()
