@@ -57,6 +57,7 @@ def test_demo_mode_activates_off_device():
     "jellyfin_playlists.json",
     "radio_browse.json", "radio_favourites.json",
     "news_articles.json", "weather_forecast.json", "usb_browse.json",
+    "calendar_events.json",
 ])
 def test_demo_file_parses(name):
     data = json.loads((DEMO_JSON / name).read_text())
