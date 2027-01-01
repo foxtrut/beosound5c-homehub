@@ -213,6 +213,14 @@ menu item's other fields instead of rebuilding it — so this fork now uses upst
 - **Station names that did not fit** the arc were shortened, and the Danish stations with no
   usable artwork got their own tiles instead of a favicon.
 - **Favourites come first**, and the whole radio UI was translated into Danish.
+- **A broken stream is reconnected instead of abandoned.** Every one of ffmpeg's reconnect
+  options is off by default, and `reconnect_streamed` is the one that decides whether a
+  non-seekable stream — which is what live radio is — may be picked up again at all. A
+  dropped connection therefore ended playback rather than being retried. All four are now
+  set for network URLs; local files get none of it. Buffer size is deliberately left
+  alone: measured on the device against DR's HLS, mpv already holds about 20 s by default,
+  and raising `--cache-secs`/`--demuxer-readahead-secs` added no buffer while costing some
+  5 s before the first sound. This does not fix a bad wifi link.
 - **A restart no longer leaves the room playing to an empty screen.** The player is a
   separate service, so restarting the radio source alone — a crash, a deploy of that one
   unit — left mpv streaming while the source came back up, loaded its last station and
