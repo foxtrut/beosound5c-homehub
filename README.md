@@ -223,7 +223,10 @@ menu item's other fields instead of rebuilding it — so this fork now uses upst
   buffer never above 1.3 s, and 96k played 100% of the time holding 13–19 s. The link was
   not broken; it was narrower than the stream. So when a restart does not hold, the player
   steps down one rung of the stream's own HLS bitrate ladder, read from the master
-  playlist, and keeps stepping until the stream fits or the rungs run out. mpv's
+  playlist, and keeps stepping until the stream fits or the rungs run out. Coming from the
+  master playlist it steps straight to the *second* rung: left to itself the demuxer takes
+  the first and highest variant, so the master is the top rung rather than one above it,
+  and a step to that same bitrate would change the URL and nothing else. mpv's
   `--hls-bitrate=min` is ignored here, so the variant is played directly. Nothing is
   hardcoded about DR — a master playlist gives a ladder, anything else gives none. The
   ladder is forgotten on every new play, so a station always starts again at full quality,
