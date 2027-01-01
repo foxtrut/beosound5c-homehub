@@ -217,6 +217,14 @@ menu item's other fields instead of rebuilding it — so this fork now uses upst
 - **Station names that did not fit** the arc were shortened, and the Danish stations with no
   usable artwork got their own tiles instead of a favicon.
 - **Favourites come first**, and the whole radio UI was translated into Danish.
+- **A live stream that dies is put back on.** ffmpeg's reconnect options cover a broken
+  request, not a playlist that cannot be reloaded: when the link goes away entirely the
+  HLS demuxer reaches EOF and mpv exits. On a bad wifi link mpv was measured ending after
+  68 s, and nothing brought it back, so the room stayed quiet until someone pressed play.
+  The process watcher now restarts it on exactly the argv it had, after 2, 5, 10, 20 and
+  30 s; a stream that survived 60 s counts as recovered and the count starts over. Only
+  network URLs — a file that reached its end has ended. An explicit stop or a new station
+  cancels the watcher first, so it only ever sees mpv ending by itself.
 - **A broken stream is reconnected instead of abandoned.** Every one of ffmpeg's reconnect
   options is off by default, and `reconnect_streamed` is the one that decides whether a
   non-seekable stream — which is what live radio is — may be picked up again at all. A
