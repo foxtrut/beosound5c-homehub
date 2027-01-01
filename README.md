@@ -217,6 +217,13 @@ menu item's other fields instead of rebuilding it — so this fork now uses upst
 - **Station names that did not fit** the arc were shortened, and the Danish stations with no
   usable artwork got their own tiles instead of a favicon.
 - **Favourites come first**, and the whole radio UI was translated into Danish.
+- **The curated country menus ask for the stations they want.** Building the Danish and
+  Swedish lists by fetching every station in the country and discarding nearly all of it
+  cost 444 042 bytes to reach the same 12 stations that 13 237 bytes of `byuuid` returns.
+  On a weak link that payload arrived truncated and the menus came up empty. The curated
+  lists know their UUIDs, so those are what is asked for. A fetch that comes back with
+  nothing is also no longer cached: `CACHE_TTL_CURATED` is 24 hours, so one bad moment on
+  the network used to empty the menu until the next day or until the service was restarted.
 - **The stream is fitted to the link it has to cross.** A watchdog cannot conjure
   bandwidth. Measured on the device against DR P3, 120 s per variant: 320k (mpv's default
   pick) produced sound 56% of the time and mpv died after 80 s, 256k managed 12% with the
