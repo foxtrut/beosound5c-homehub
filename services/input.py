@@ -1715,6 +1715,7 @@ _ALLOWED_SERVICES = {
     'beo-source-jellyfin', 'beo-source-airplay',
     'beo-source-dr-news',
     'beo-source-todo',
+    'beo-source-contacts',
     'beo-librespot', 'beo-shairport', 'beo-health', 'beo-beo6',
 }
 
