@@ -359,3 +359,28 @@ def test_the_bottom_rung_is_the_end_of_it():
 def test_a_stream_without_variants_cannot_step_down():
     p = ladder_player([], "http://live-icy.dr.dk/A/A05H.mp3")
     assert asyncio.run(p._step_down()) is None
+
+
+def test_silence_is_not_counted_as_recovery(monkeypatch):
+    """The bug that made the step down unreachable.
+
+    Failing to start takes STARTUP_SECS, which is long enough to look
+    like a stream that played and then broke. Resetting the attempt count
+    on that made every restart "attempt 1 of 5" forever, so the player
+    never concluded anything was wrong with the bitrate -- and never gave
+    up either.
+    """
+    p = make_player(LIVE)
+    calls = {"n": 0}
+
+    async def never_plays():
+        calls["n"] += 1
+        return True
+    p._mpv_is_silent = never_plays
+    monkeypatch.setattr(local_mod, "STALL_POLL_SECS", 0)
+    monkeypatch.setattr(local_mod, "STARTUP_SECS", 0)
+    # Any elapsed time at all now counts as recovery -- and must still not,
+    # because this stream has never made a sound.
+    monkeypatch.setattr(local_mod, "RESTART_RESET_SECS", 0)
+    assert run_watchdog(p, (0, 0), monkeypatch) == 2, \
+        "a stream that never plays must run out of attempts, not loop"

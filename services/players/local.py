@@ -707,8 +707,14 @@ class LocalPlayer(PlayerBase):
                 logger.info("mpv process ended (after %.1fs)", elapsed)
 
                 # A stream that played for a good while and then broke is a
-                # fresh problem, not a continuing one.
-                if elapsed >= RESTART_RESET_SECS:
+                # fresh problem, not a continuing one. Time spent silent is
+                # not time spent playing, though: counting it reset the
+                # attempt on every failed start, because failing to start
+                # takes STARTUP_SECS, which is long enough to look like
+                # recovery. That left the step down below unreachable in
+                # exactly the case it was written for, and every restart
+                # logged as "attempt 1 of 5" forever.
+                if played and elapsed >= RESTART_RESET_SECS:
                     attempt = 0
                 if not self._restartable() or attempt >= len(RESTART_DELAYS):
                     self._current_playback_state = 'stopped'
