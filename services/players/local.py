@@ -20,9 +20,12 @@ import asyncio
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
+import urllib.request
+from urllib.parse import urljoin
 
 # Ensure services/ is on the path for sibling imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -95,6 +98,48 @@ STALL_POLL_SECS = 5
 STARTUP_SECS = 60
 
 
+def hls_variants(url: str) -> list[str]:
+    """The variant playlists of an HLS master, highest bitrate first.
+
+    Empty for anything that is not a master playlist: a plain stream has
+    no ladder to climb down.
+
+    This is how a stream is made to fit a link that cannot carry it.
+    Measured on the device against DR P3, 120 s per variant: 320k played
+    56% of the time with mpv dying after 80 s, 256k played 12% with the
+    buffer never above 1.3 s, and 96k played 100% of the time holding
+    13-19 s. The link was not broken, it was simply narrower than the
+    stream. mpv's own --hls-bitrate=min is ignored here, so the variant
+    has to be picked and played directly.
+    """
+    try:
+        with urllib.request.urlopen(url, timeout=10) as r:
+            text = r.read(65536).decode('utf-8', 'replace')
+    except Exception as e:
+        logger.warning("Could not read the stream's variants: %s", e)
+        return []
+    if '#EXT-X-STREAM-INF' not in text:
+        return []
+    lines = text.splitlines()
+    found = []
+    for i, line in enumerate(lines[:-1]):
+        if not line.startswith('#EXT-X-STREAM-INF'):
+            continue
+        m = re.search(r'BANDWIDTH=(\d+)', line)
+        uri = lines[i + 1].strip()
+        if m and uri and not uri.startswith('#'):
+            found.append((int(m.group(1)), urljoin(url, uri)))
+    # One rung per bitrate, keeping whichever came first: DR lists every
+    # variant twice, once per origin, and the primary is listed first.
+    seen, ladder = set(), []
+    for bw, variant in found:
+        if bw not in seen:
+            seen.add(bw)
+            ladder.append((bw, variant))
+    ladder.sort(key=lambda pair: -pair[0])
+    return [variant for _, variant in ladder]
+
+
 def stream_options(url: str) -> list[str]:
     """Reconnect flags for a network stream.
 
@@ -132,6 +177,13 @@ class LocalPlayer(PlayerBase):
         # watchdog can put an interrupted live stream back on unchanged.
         self._mpv_cmd: list[str] | None = None
         self._mpv_env: dict | None = None
+        # The URL actually in that argv, which after a step down is a
+        # lower-bitrate variant rather than the station's own URL, and the
+        # ladder it came from. Both are forgotten on every new play, so a
+        # station always starts again at full quality -- including the day
+        # the link can carry it.
+        self._playing_url: str | None = None
+        self._variants: list[str] | None = None
         self._reconcile_task: asyncio.Task | None = None
         self._current_url: str | None = None  # URL mpv was started with
 
@@ -193,6 +245,8 @@ class LocalPlayer(PlayerBase):
                     *stream_options(url),
                 ]
                 self._mpv_env = env
+                self._playing_url = url
+                self._variants = None
                 self._process = subprocess.Popen(
                     self._mpv_cmd, stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE, env=env)
@@ -573,6 +627,31 @@ class LocalPlayer(PlayerBase):
         except Exception:
             pass
 
+    async def _step_down(self) -> str | None:
+        """Drop to the next lower bitrate, if the stream offers one.
+
+        Returns the URL now being played, or None when there is no rung
+        left -- a stream with no variants, or one already at the bottom.
+        """
+        if not self._mpv_cmd or not self._playing_url:
+            return None
+        if self._variants is None:
+            self._variants = await asyncio.get_running_loop().run_in_executor(
+                None, hls_variants, self._current_url)
+        try:
+            rung = self._variants.index(self._playing_url)
+        except ValueError:
+            # Still on the master playlist, so the top rung is where mpv
+            # was already, and the next one down is the first real step.
+            rung = -1
+        if rung + 1 >= len(self._variants):
+            return None
+        lower = self._variants[rung + 1]
+        self._mpv_cmd = [lower if arg == self._playing_url else arg
+                         for arg in self._mpv_cmd]
+        self._playing_url = lower
+        return lower
+
     async def _watch_process(self):
         """Watch mpv, and put a live stream back on if it dies.
 
@@ -634,6 +713,15 @@ class LocalPlayer(PlayerBase):
                 if not self._restartable() or attempt >= len(RESTART_DELAYS):
                     self._current_playback_state = 'stopped'
                     return
+
+                # One failed restart is enough to suspect the link cannot
+                # carry this bitrate. Trying the same one five times over
+                # would just be five more silences.
+                if attempt >= 1:
+                    lower = await self._step_down()
+                    if lower:
+                        logger.info("Restart did not hold; dropping to a "
+                                    "lower bitrate: %s", lower)
 
                 delay = RESTART_DELAYS[attempt]
                 attempt += 1

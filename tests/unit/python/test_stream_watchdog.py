@@ -38,6 +38,8 @@ def make_player(url, cmd=("mpv", "x")):
     p._current_url = url
     p._mpv_cmd = list(cmd) if cmd else None
     p._mpv_env = {}
+    p._playing_url = url
+    p._variants = []          # no ladder: these tests are about restarting
     return p
 
 
@@ -253,3 +255,107 @@ def test_silence_after_sound_uses_the_short_window(monkeypatch):
     p._relaunch_mpv = lambda: True
     asyncio.run(asyncio.wait_for(p._watch_process(), 5))
     assert proc.terminated, "a stream that played and went quiet is stalled"
+
+
+# --- the bitrate ladder -------------------------------------------------
+
+MASTER = """#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=324857,CODECS="mp4a.40.2"
+playlist-320000.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=324857,CODECS="mp4a.40.2"
+https://dr.example/hls/2118698-b/p3/playlist-320000.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=106058,CODECS="mp4a.40.2"
+playlist-96000.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=106058,CODECS="mp4a.40.2"
+https://dr.example/hls/2118698-b/p3/playlist-96000.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=262343,CODECS="mp4a.40.2"
+playlist-256000.m3u8
+"""
+
+MEDIA = """#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXTINF:6.0,
+segment1.aac
+"""
+
+
+class FakeResponse:
+    def __init__(self, text):
+        self._text = text.encode()
+
+    def read(self, n=None):
+        return self._text
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def serve(text):
+    return lambda url, timeout=None: FakeResponse(text)
+
+
+def test_variants_are_highest_first_and_one_per_bitrate(monkeypatch):
+    monkeypatch.setattr(local_mod.urllib.request, "urlopen", serve(MASTER))
+    got = local_mod.hls_variants("https://dr.example/hls/2118698/p3/master.m3u8")
+    assert got == [
+        "https://dr.example/hls/2118698/p3/playlist-320000.m3u8",
+        "https://dr.example/hls/2118698/p3/playlist-256000.m3u8",
+        "https://dr.example/hls/2118698/p3/playlist-96000.m3u8",
+    ], "highest first, relative URLs resolved, the backup origin dropped"
+
+    # DR lists the primary origin first and the backup second for each
+    # bitrate, which is why keeping the first of each is the right rule.
+    assert not any("-b/" in u for u in got)
+
+
+def test_a_plain_stream_has_no_ladder(monkeypatch):
+    monkeypatch.setattr(local_mod.urllib.request, "urlopen", serve(MEDIA))
+    assert local_mod.hls_variants("https://dr.example/p3/playlist.m3u8") == []
+
+
+def test_an_unreachable_playlist_has_no_ladder(monkeypatch):
+    def boom(url, timeout=None):
+        raise OSError("no route to host")
+    monkeypatch.setattr(local_mod.urllib.request, "urlopen", boom)
+    assert local_mod.hls_variants("https://dr.example/p3/master.m3u8") == []
+
+
+def ladder_player(variants, playing):
+    p = LocalPlayer.__new__(LocalPlayer)
+    p._current_url = "https://dr.example/master.m3u8"
+    p._mpv_cmd = ["mpv", "--ao=pulse", playing, "--no-video"]
+    p._playing_url = playing
+    p._variants = variants
+    return p
+
+
+def test_the_first_step_down_leaves_the_master_behind():
+    """mpv on the master playlist is already at the top rung."""
+    rungs = ["https://dr.example/320.m3u8", "https://dr.example/96.m3u8"]
+    p = ladder_player(rungs, "https://dr.example/master.m3u8")
+    assert asyncio.run(p._step_down()) == rungs[0]
+    assert rungs[0] in p._mpv_cmd and "https://dr.example/master.m3u8" not in p._mpv_cmd
+
+
+def test_each_step_goes_one_rung_lower():
+    rungs = ["https://dr.example/320.m3u8", "https://dr.example/256.m3u8",
+             "https://dr.example/96.m3u8"]
+    p = ladder_player(rungs, rungs[0])
+    assert asyncio.run(p._step_down()) == rungs[1]
+    assert asyncio.run(p._step_down()) == rungs[2]
+
+
+def test_the_bottom_rung_is_the_end_of_it():
+    """Nothing lower to try means the watchdog just keeps retrying."""
+    rungs = ["https://dr.example/320.m3u8", "https://dr.example/96.m3u8"]
+    p = ladder_player(rungs, rungs[-1])
+    assert asyncio.run(p._step_down()) is None
+    assert rungs[-1] in p._mpv_cmd, "the argv must be left as it was"
+
+
+def test_a_stream_without_variants_cannot_step_down():
+    p = ladder_player([], "http://live-icy.dr.dk/A/A05H.mp3")
+    assert asyncio.run(p._step_down()) is None
