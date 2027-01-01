@@ -134,6 +134,15 @@ over AVRCP when it supports that. A watch loop reconnects when the speaker has b
 off or carried out of range, pairing uses bonding so it survives standby, and standby
 disconnects so the speaker can sleep and other devices can borrow it.
 
+The speaker can also be fetched back from the device itself, which is where you are when
+you notice it is gone. SYSTEM -> SERVICES -> BLUETOOTH shows it first and on its own --
+upstream's card lists every paired device as a "Remote", the speaker among them -- with
+whether sound is actually reaching it, since being connected is not the same as being
+routed. GO connects it, and lets go of it again when it is connected. Connecting a speaker
+that is switched off takes up to twenty seconds, so GO answers at once and the card says
+"Connecting" until the router reports otherwise. On a device that plays through anything
+else the card is exactly what it was.
+
 ### Good to know
 
 - **The phone pages are for the home network.** To-do (8793) and Contacts (8794) have no
