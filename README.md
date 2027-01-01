@@ -217,6 +217,15 @@ menu item's other fields instead of rebuilding it — so this fork now uses upst
 - **Station names that did not fit** the arc were shortened, and the Danish stations with no
   usable artwork got their own tiles instead of a favicon.
 - **Favourites come first**, and the whole radio UI was translated into Danish.
+- **A silent stream counts as a dead one.** With the reconnect options set, mpv stops
+  exiting when a live stream is lost — it stays alive and keeps trying. Measured on the
+  device, that left the process running and the player reporting "playing" through four
+  minutes in which the demuxer cache emptied and the room was silent. Watching for the
+  process to exit therefore missed the very failure it was written for. The watcher now
+  also watches what mpv produces: `core-idle` for 20 s, while the player still thinks it
+  is playing, stops mpv and restarts the stream down the same path as a crash. Pause makes
+  mpv idle too, so the playback state is checked first — silence the listener chose is not
+  a fault.
 - **A live stream that dies is put back on.** ffmpeg's reconnect options cover a broken
   request, not a playlist that cannot be reloaded: when the link goes away entirely the
   HLS demuxer reaches EOF and mpv exits. On a bad wifi link mpv was measured ending after
