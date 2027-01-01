@@ -43,11 +43,21 @@ const _DASH_STRINGS = {
           elCredit: 'Priser inkl. nettarif, afgifter og moms · {supplier} · {area} · stromligning.dk' },
 };
 
-// Kredsløb names the fractions in Danish; one it adds later shows as it is.
-const _DASH_WASTE_EN = {
-    'Restaffald': 'Residual waste', 'Madaffald': 'Food waste', 'Plast': 'Plastic',
-    'Mad- og drikkekartoner': 'Cartons', 'Glas': 'Glass', 'Metal': 'Metal',
-    'Papir': 'Paper', 'Pap': 'Cardboard', 'Tekstiler': 'Textiles',
+// Kredsløb names the fractions in Danish. The icons in waste/ are the Danish
+// waste-sorting pictograms its calendar and the bins themselves use; a
+// fraction it adds later shows by its own name, without an icon.
+const _DASH_WASTE = {
+    'Restaffald': { en: 'Residual waste', icon: 'restaffald' },
+    'Madaffald': { en: 'Food waste', icon: 'madaffald' },
+    'Papir': { en: 'Paper', icon: 'papir' },
+    'Pap': { en: 'Cardboard', icon: 'pap' },
+    'Tekstiler': { en: 'Textiles', icon: 'tekstiler' },
+    'Plast': { en: 'Plastic', icon: 'plast' },
+    'Mad- og drikkekartoner': { en: 'Cartons', icon: 'mad-ogdrikkekartoner' },
+    'Glas': { en: 'Glass', icon: 'glas' },
+    'Metal': { en: 'Metal', icon: 'metal' },
+    'Farligt affald': { en: 'Hazardous waste', icon: 'farligtaffald' },
+    'Haveaffald': { en: 'Garden waste', icon: 'haveaffald' },
 };
 
 function _dashLang() {
@@ -203,11 +213,15 @@ function _dashRenderWaste(waste) {
         const when = date.toLocaleDateString(lang, { weekday: 'short', day: 'numeric', month: 'short' });
         const title = days === 0 ? _dashT('today') : days === 1 ? _dashT('tomorrow') : when;
         const note = days <= 1 ? when : _dashT('wasteIn', { n: days });
-        const names = p.fractions.map(f => (lang === 'da' ? f : _DASH_WASTE_EN[f] || f)).join(', ');
+        const fractions = p.fractions.map(f => {
+            const known = _DASH_WASTE[f];
+            const icon = known ? `<img src="sources/dashboard/waste/${known.icon}.svg" alt="">` : '';
+            return `<span>${icon}${_dashEsc(known && lang !== 'da' ? known.en : f)}</span>`;
+        }).join('');
         return `
             <div class="dash-pickup${days <= 1 ? ' soon' : ''}">
                 <div class="dash-pickup-day">${_dashEsc(title)} <em>${_dashEsc(note)}</em></div>
-                <div class="dash-pickup-what">${_dashEsc(names)}</div>
+                <div class="dash-pickup-what">${fractions}</div>
             </div>`;
     }).join('');
     const empty = `<div class="dash-sub">${_dashEsc(_dashT(
@@ -286,7 +300,7 @@ window.SourcePresets.dashboard = {
         title: 'DASHBOARD',
         content: `
             <style>
-                #dashboard-view { width:100%; height:100%; box-sizing:border-box; padding:26px 60px; color:#fff; font-weight:300; overflow-y:auto; }
+                #dashboard-view { width:100%; height:100%; box-sizing:border-box; padding:26px 60px 12px; color:#fff; font-weight:300; overflow-y:auto; }
                 #dashboard-view .dash-clock { display:flex; align-items:baseline; gap:22px; margin-bottom:16px; }
                 #dashboard-view #dash-time { font-size:3.6rem; font-weight:200; letter-spacing:2px; line-height:1; }
                 #dashboard-view #dash-date { font-size:1.1rem; color:rgba(255,255,255,0.6); letter-spacing:0.5px; }
@@ -300,8 +314,11 @@ window.SourcePresets.dashboard = {
                 #dashboard-view #dash-electricity, #dashboard-view #dash-waste { margin-bottom:14px; }
                 #dashboard-view .dash-pickups { display:grid; grid-template-columns:repeat(3, 1fr); gap:20px; }
                 #dashboard-view .dash-pickup { min-width:0; font-size:0.85rem; line-height:1.35; color:rgba(255,255,255,0.55); }
-                #dashboard-view .dash-pickup-day { font-size:0.95rem; color:rgba(255,255,255,0.9); margin-bottom:3px; }
+                #dashboard-view .dash-pickup-day { font-size:0.95rem; color:rgba(255,255,255,0.9); margin-bottom:5px; }
                 #dashboard-view .dash-pickup-day em { font-style:normal; font-size:0.8rem; color:rgba(255,255,255,0.45); }
+                #dashboard-view .dash-pickup-what { display:flex; flex-wrap:wrap; gap:4px 12px; }
+                #dashboard-view .dash-pickup-what span { display:flex; align-items:center; gap:6px; white-space:nowrap; }
+                #dashboard-view .dash-pickup-what img { width:20px; height:20px; border-radius:3px; outline:1px solid rgba(255,255,255,0.18); }
                 #dashboard-view .dash-pickup.soon .dash-pickup-day { color:#7ec8ff; }
                 #dashboard-view .dash-pickup.soon .dash-pickup-what { color:rgba(255,255,255,0.9); }
                 #dashboard-view .dash-el-top { display:flex; justify-content:space-between; gap:20px; }

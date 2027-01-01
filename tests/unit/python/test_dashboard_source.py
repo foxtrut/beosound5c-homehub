@@ -2,7 +2,9 @@
 now-playing summary, and the /api/dashboard envelope."""
 
 import asyncio
+import re
 import time
+from pathlib import Path
 
 import pytest
 
@@ -257,3 +259,9 @@ def test_an_address_without_its_id_is_reported(monkeypatch):
     svc = dashboard.DashboardService()
     monkeypatch.setattr(dashboard, "cfg", lambda *keys, default=None: "Testvej 1")
     assert asyncio.run(svc._waste_collections()) == {"pickups": None, "error": "no_address_id"}
+
+
+def test_every_waste_icon_the_view_names_is_shipped():
+    folder = Path(__file__).resolve().parents[3] / "web" / "sources" / "dashboard"
+    named = set(re.findall(r"icon: '([\w-]+)'", (folder / "view.js").read_text()))
+    assert named and named == {f.stem for f in (folder / "waste").glob("*.svg")}
