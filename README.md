@@ -227,7 +227,10 @@ menu item's other fields instead of rebuilding it — so this fork now uses upst
   `--hls-bitrate=min` is ignored here, so the variant is played directly. Nothing is
   hardcoded about DR — a master playlist gives a ladder, anything else gives none. The
   ladder is forgotten on every new play, so a station always starts again at full quality,
-  including the day the link can carry it.
+  including the day the link can carry it. An episode counts as recovery, and earns a fresh
+  set of retries, only if the stream actually produced sound: failing to start takes 60 s,
+  which measured as wall time looked exactly like a stream that had played and then broken,
+  and made the step down unreachable in the very case it was built for.
 - **A silent stream counts as a dead one.** With the reconnect options set, mpv stops
   exiting when a live stream is lost — it stays alive and keeps trying. Measured on the
   device, that left the process running and the player reporting "playing" through four
